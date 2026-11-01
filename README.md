@@ -23,7 +23,15 @@ compile took 6.0s, against 11.6s for the Rust binary.
 
 ## Build
 
-Requires Go 1.22+.
+Requires Go 1.22+:
+
+```bash
+sudo add-apt-repository ppa:longsleep/golang-backports
+sudo apt update
+sudo apt install golang-go
+```
+
+Build the actual binary:
 
 ```bash
 make build-release        # bin/go-di-compile
