@@ -1,6 +1,21 @@
 package par
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+)
+
+func TestDefaultJobsFollowsGOMAXPROCS(t *testing.T) {
+	prev := runtime.GOMAXPROCS(3)
+	defer runtime.GOMAXPROCS(prev)
+	defer SetJobs(0)
+
+	SetJobs(0)
+
+	if got := Jobs(); got != 3 {
+		t.Fatalf("Jobs() = %d, want 3", got)
+	}
+}
 
 func TestMapKeepsOrder(t *testing.T) {
 	SetJobs(8)

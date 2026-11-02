@@ -47,6 +47,11 @@ func integrityClassInfoWithCtor(fqcn string, extends *string, path string, param
 
 func integrityWriteChild(t *testing.T, parentShort string) (string, string) {
 	t.Helper()
+	return integrityWriteChildWithCall(t, parentShort, "parent::__construct($dependency);")
+}
+
+func integrityWriteChildWithCall(t *testing.T, parentShort, parentCall string) (string, string) {
+	t.Helper()
 	tmp := t.TempDir()
 	childPath := filepath.Join(tmp, "Child.php")
 	src := `<?php
@@ -56,7 +61,7 @@ class ChildWithConcreteInterface extends ` + parentShort + `
 {
     public function __construct(\Magento\Framework\App\Config\ScopeConfigInterface $dependency)
     {
-        parent::__construct($dependency);
+        ` + parentCall + `
     }
 }
 `
@@ -97,6 +102,61 @@ func TestConstructorIntegrityFlagsObjectParentTypeLikeMagento(t *testing.T) {
 	}
 	if !strings.Contains(violations[0].Message, "Actual type: Magento\\Framework\\App\\Config\\ScopeConfigInterface") {
 		t.Errorf("unexpected message: %s", violations[0].Message)
+	}
+}
+
+func integrityObjectParentClassMap(tmp, childPath string) map[string]*phpextract.ClassInfo {
+	parent := integrityClassInfoWithCtor(
+		"Spmt\\Probe\\Model\\ParentWithObjectType",
+		nil,
+		filepath.Join(tmp, "Parent.php"),
+		[]phpextract.ConstructorParam{
+			integrityCtorParam("dependency", phpextract.StrPtr("object"), false),
+			integrityCtorParam("entityName", phpextract.StrPtr("string"), true),
+		},
+	)
+	child := integrityClassInfoWithCtor(
+		"Spmt\\Probe\\Model\\ChildWithConcreteInterface",
+		phpextract.StrPtr("Spmt\\Probe\\Model\\ParentWithObjectType"),
+		childPath,
+		[]phpextract.ConstructorParam{integrityCtorParam(
+			"dependency",
+			phpextract.StrPtr("Magento\\Framework\\App\\Config\\ScopeConfigInterface"),
+			false,
+		)},
+	)
+	return map[string]*phpextract.ClassInfo{parent.Fqcn: parent, child.Fqcn: child}
+}
+
+func TestConstructorIntegrityFlagsNamedVariableArgsLikeMagento(t *testing.T) {
+	tmp, childPath := integrityWriteChildWithCall(t, "ParentWithObjectType",
+		"parent::__construct(\n            dependency: $dependency\n        );")
+
+	violations := validateConstructorIntegrity(integrityObjectParentClassMap(tmp, childPath))
+
+	if len(violations) != 1 {
+		t.Fatalf("expected 1 violation, got %d: %+v", len(violations), violations)
+	}
+}
+
+// Magento's ArgumentsReader::getParentCall() regex only matches calls whose
+// arguments are all variables; otherwise the class is not validated at all.
+func TestConstructorIntegritySkipsParentCallWithNonVariableArgsLikeMagento(t *testing.T) {
+	calls := map[string]string{
+		"string literal": "parent::__construct($dependency, 'reason');",
+		"no arguments":   "parent::__construct();",
+		"expression":     "parent::__construct($dependency ?? null);",
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			tmp, childPath := integrityWriteChildWithCall(t, "ParentWithObjectType", call)
+
+			violations := validateConstructorIntegrity(integrityObjectParentClassMap(tmp, childPath))
+
+			if len(violations) != 0 {
+				t.Fatalf("expected no violations, got %+v", violations)
+			}
+		})
 	}
 }
 

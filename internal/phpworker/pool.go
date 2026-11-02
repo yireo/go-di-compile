@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 //go:embed worker.php
@@ -73,6 +75,41 @@ type Pool struct {
 	magentoRoot string
 	scriptPath  string
 	closed      bool
+
+	requests     atomic.Int64
+	requestNanos atomic.Int64
+	spawns       atomic.Int64
+}
+
+// Stats is a snapshot of pool activity. RequestTime is summed over all
+// callers, so with concurrent requests it can exceed wall-clock time.
+type Stats struct {
+	Requests    int64
+	RequestTime time.Duration
+	Spawns      int64
+}
+
+// Sub returns the activity between an earlier snapshot and s.
+func (s Stats) Sub(earlier Stats) Stats {
+	return Stats{
+		Requests:    s.Requests - earlier.Requests,
+		RequestTime: s.RequestTime - earlier.RequestTime,
+		Spawns:      s.Spawns - earlier.Spawns,
+	}
+}
+
+// Stats returns a snapshot of the pool's request and spawn counters.
+func (p *Pool) Stats() Stats {
+	return Stats{
+		Requests:    p.requests.Load(),
+		RequestTime: time.Duration(p.requestNanos.Load()),
+		Spawns:      p.spawns.Load(),
+	}
+}
+
+func (p *Pool) spawn() *worker {
+	p.spawns.Add(1)
+	return spawn(p.phpBin, p.magentoRoot, p.scriptPath)
 }
 
 func (p *Pool) checkout() *worker {
@@ -84,7 +121,7 @@ func (p *Pool) checkout() *worker {
 		return w
 	}
 	p.mu.Unlock()
-	w := spawn(p.phpBin, p.magentoRoot, p.scriptPath)
+	w := p.spawn()
 	if w != nil {
 		p.mu.Lock()
 		p.all = append(p.all, w)
@@ -102,6 +139,11 @@ func (p *Pool) checkin(w *worker) {
 // Request runs a single request ("cmd:arg"), retrying once with a fresh worker
 // if the checked-out worker has died. ok=false when no response was obtained.
 func (p *Pool) Request(line string) (string, bool) {
+	started := time.Now()
+	defer func() {
+		p.requests.Add(1)
+		p.requestNanos.Add(int64(time.Since(started)))
+	}()
 	for i := 0; i < 2; i++ {
 		w := p.checkout()
 		if w == nil {
@@ -121,7 +163,7 @@ func (p *Pool) Request(line string) (string, bool) {
 func (p *Pool) Prewarm(n int) {
 	for i := 0; i < n; i++ {
 		go func() {
-			w := spawn(p.phpBin, p.magentoRoot, p.scriptPath)
+			w := p.spawn()
 			if w == nil {
 				return
 			}

@@ -1649,4 +1649,14 @@ func logPhaseElapsed(phase string, started time.Time) {
 		elapsed.Seconds(),
 		elapsed.Milliseconds(),
 	)
+	if pool := phpworker.Global(); pool != nil {
+		s := pool.Stats()
+		logx.Debugf(
+			"%s: PHP workers so far: %d spawned, %d requests, %.3fs request time (summed over workers)",
+			phase,
+			s.Spawns,
+			s.Requests,
+			s.RequestTime.Seconds(),
+		)
+	}
 }

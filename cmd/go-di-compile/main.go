@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
+	"runtime/pprof"
 
 	"github.com/yireo/go-di-compile/internal/compiler"
 )
@@ -39,6 +40,7 @@ func main() {
 	fs.BoolVar(&a.LegacyDiscovery, "legacy-discovery", false, "Find modules by scanning for registration.php instead of asking Magento's ComponentRegistrar")
 	fs.BoolVar(&a.Prune, "prune", false, "Delete files under generated/code that this run did not generate")
 	fs.BoolVar(&a.Strict, "strict", false, "Fail on problems that bin/magento setup:di:compile would reject, instead of warning")
+	cpuProfile := fs.String("cpuprofile", "", "Write a Go CPU profile to this file")
 	showVersion := fs.Bool("version", false, "Print version and exit")
 	fs.BoolVar(showVersion, "V", false, "Shorthand for --version")
 	_ = fs.Parse(os.Args[1:])
@@ -59,6 +61,33 @@ func main() {
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(300)
 	}
+	// The higher GOGC lets the heap grow further, so keep it under a container
+	// memory limit. An explicit GOMEMLIMIT environment variable still wins.
+	if os.Getenv("GOMEMLIMIT") == "" {
+		if limit, ok := cgroupMemoryLimit(cgroupMemoryLimitFiles); ok {
+			debug.SetMemoryLimit(softMemoryLimit(limit))
+		}
+	}
 
-	os.Exit(compiler.Run(a))
+	stopProfile := func() {}
+	if *cpuProfile != "" {
+		f, err := os.Create(*cpuProfile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: cannot create CPU profile: %v\n", err)
+			os.Exit(1)
+		}
+		if err := pprof.StartCPUProfile(f); err != nil {
+			fmt.Fprintf(os.Stderr, "error: cannot start CPU profile: %v\n", err)
+			os.Exit(1)
+		}
+		stopProfile = func() {
+			pprof.StopCPUProfile()
+			_ = f.Close()
+		}
+	}
+
+	code := compiler.Run(a)
+	// os.Exit skips deferred calls, so the profile is flushed explicitly.
+	stopProfile()
+	os.Exit(code)
 }

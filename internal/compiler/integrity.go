@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -240,6 +241,14 @@ func normalizeTypeName(typeName string) string {
 	return strings.TrimLeft(strings.TrimSpace(typeName), "\\")
 }
 
+// Mirrors the pattern in Magento\Framework\Code\Reader\ArgumentsReader::getParentCall()
+// (with PHP_EOL = "\n"), anchored at the start of the parent::__construct call.
+var magentoParentCallPattern = regexp.MustCompile(
+	`^parent::__construct\(` +
+		`([ \n]*([a-zA-Z0-9_]+([ \n])*:([ \n])*)*[$][a-zA-Z0-9_]*,)*` +
+		`[ \n]*([a-zA-Z0-9_]+([ \n])*:([ \n])*)*([$][a-zA-Z0-9_]*)[\n ]*\);`,
+)
+
 func extractParentConstructorCallArgs(info *phpextract.ClassInfo) ([]ParentCallArg, bool) {
 	data, err := fsutil.ReadFile(info.Path)
 	if err != nil || !utf8.Valid(data) {
@@ -249,6 +258,12 @@ func extractParentConstructorCallArgs(info *phpextract.ClassInfo) ([]ParentCallA
 	marker := "parent::__construct"
 	markerPos := strings.Index(source, marker)
 	if markerPos < 0 {
+		return nil, false
+	}
+	// Magento only validates parent calls whose arguments are all plain
+	// (optionally named) variables; anything else makes getParentCall()
+	// return null and the class is skipped.
+	if !magentoParentCallPattern.MatchString(source[markerPos:]) {
 		return nil, false
 	}
 	afterMarker := markerPos + len(marker)

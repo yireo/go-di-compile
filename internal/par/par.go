@@ -9,12 +9,16 @@ import (
 
 var jobs atomic.Int64
 
-func init() { jobs.Store(int64(runtime.NumCPU())) }
+func init() { jobs.Store(int64(defaultJobs())) }
 
-// SetJobs sets the global worker count (<=0 resets to NumCPU).
+// defaultJobs follows GOMAXPROCS rather than NumCPU so a container CPU quota
+// (honoured by the runtime since Go 1.25) also bounds the worker count.
+func defaultJobs() int { return runtime.GOMAXPROCS(0) }
+
+// SetJobs sets the global worker count (<=0 resets to GOMAXPROCS).
 func SetJobs(n int) {
 	if n <= 0 {
-		n = runtime.NumCPU()
+		n = defaultJobs()
 	}
 	jobs.Store(int64(n))
 }
