@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime/debug"
 
 	"github.com/yireo/go-di-compile/internal/compiler"
 )
@@ -35,6 +36,9 @@ func main() {
 	fs.StringVar(&a.CompareReportDir, "compare-report-dir", "", "Where to write archive diff reports (default: <output>/diff)")
 	fs.BoolVar(&a.CompareFailOnDiff, "compare-fail-on-diff", false, "Exit with code 1 when archive comparison has differences")
 	fs.BoolVar(&a.IgnoreConstructorIntegrity, "ignore-constructor-integrity", false, "Continue when Magento-style constructor integrity validation fails")
+	fs.BoolVar(&a.LegacyDiscovery, "legacy-discovery", false, "Find modules by scanning for registration.php instead of asking Magento's ComponentRegistrar")
+	fs.BoolVar(&a.Prune, "prune", false, "Delete files under generated/code that this run did not generate")
+	fs.BoolVar(&a.Strict, "strict", false, "Fail on problems that bin/magento setup:di:compile would reject, instead of warning")
 	showVersion := fs.Bool("version", false, "Print version and exit")
 	fs.BoolVar(showVersion, "V", false, "Shorthand for --version")
 	_ = fs.Parse(os.Args[1:])
@@ -47,6 +51,13 @@ func main() {
 		fmt.Fprintf(os.Stderr, "unexpected argument: %s\n", fs.Arg(0))
 		fs.Usage()
 		os.Exit(2)
+	}
+
+	// The compiler allocates a large, mostly long-lived heap in a few seconds;
+	// collecting less often trades ~150MB of peak memory for ~10% runtime.
+	// An explicit GOGC environment variable still wins.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(300)
 	}
 
 	os.Exit(compiler.Run(a))

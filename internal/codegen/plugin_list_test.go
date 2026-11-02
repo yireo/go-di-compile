@@ -165,3 +165,80 @@ func TestPhpSerializationSections(t *testing.T) {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
 }
+
+func TestInterfacesDoNotInheritParentInterfacePlugins(t *testing.T) {
+	// Relations\Runtime::getParents() returns nothing for interfaces, so an
+	// interface only gets its own plugins. A class implementing the child
+	// interface still inherits the parent interface's plugins via
+	// class_implements().
+	parent := plClassInfo("Foo\\ParentIface", nil, nil, []string{"execute"})
+	parent.Kind = phpextract.KindInterface
+	childExt := "Foo\\ParentIface"
+	child := plClassInfo("Foo\\ChildIface", &childExt, nil, []string{"execute"})
+	child.Kind = phpextract.KindInterface
+	classMap := map[string]*phpextract.ClassInfo{
+		"Foo\\ParentIface": parent,
+		"Foo\\ChildIface":  child,
+		"Foo\\Action":      plClassInfo("Foo\\Action", nil, []string{"Foo\\ChildIface"}, []string{"execute"}),
+		"Foo\\Plugin":      plClassInfo("Foo\\Plugin", nil, nil, []string{"beforeExecute"}),
+	}
+	di := dixml.NewDiConfig()
+	di.Plugins["Foo\\ParentIface"] = []dixml.Plugin{plPlugin("p", "Foo\\Plugin", 0, false)}
+
+	compiled := CompilePluginList(di, classMap, []string{"Foo\\ChildIface", "Foo\\Action"}, true)
+	if v, ok := compiled.Inherited["Foo\\ChildIface"]; !ok || v != nil {
+		t.Fatalf("child interface: want NULL inherited, got %v (present=%v)", v, ok)
+	}
+	if v := compiled.Inherited["Foo\\Action"]; v == nil || len(*v) != 1 {
+		t.Fatalf("class should inherit the parent interface plugin, got %v", v)
+	}
+}
+
+func TestDisabledOnlyReferenceDisablesInheritedPlugin(t *testing.T) {
+	// adminhtml: <type name="Action"><plugin name="storeCheck" disabled="true"/></type>
+	// while storeCheck is declared on the interface the action implements.
+	iface := plClassInfo("Foo\\ActionInterface", nil, nil, []string{"execute"})
+	iface.Kind = phpextract.KindInterface
+	actionExt := "Foo\\Action"
+	classMap := map[string]*phpextract.ClassInfo{
+		"Foo\\ActionInterface": iface,
+		"Foo\\Action":          plClassInfo("Foo\\Action", nil, []string{"Foo\\ActionInterface"}, []string{"execute"}),
+		"Foo\\AdminAction":     plClassInfo("Foo\\AdminAction", &actionExt, nil, []string{"execute"}),
+		"Foo\\StoreCheck":      plClassInfo("Foo\\StoreCheck", nil, nil, []string{"beforeExecute"}),
+	}
+	di := dixml.NewDiConfig()
+	di.Plugins["Foo\\ActionInterface"] = []dixml.Plugin{{Name: "storeCheck", TypeName: "Foo\\StoreCheck"}}
+	di.Plugins["Foo\\Action"] = []dixml.Plugin{{Name: "storeCheck", Disabled: true, HasDisabled: true}}
+
+	compiled := CompilePluginList(di, classMap, nil, true)
+	if got := compiled.PluginData["Foo\\Action"]; len(got) != 1 || !got[0].Disabled || got[0].Instance != "" {
+		t.Fatalf("pluginData = %+v", got)
+	}
+	for _, key := range []string{"Foo\\Action_execute___self", "Foo\\AdminAction_execute___self"} {
+		if p := compiled.Processed[key]; p != nil && len(p.Before) > 0 {
+			t.Fatalf("%s still runs %v", key, p.Before)
+		}
+	}
+	php := SerializePluginListPhp(compiled)
+	if !strings.Contains(php, "'storeCheck' => \n      array (\n        'sortOrder' => 0,\n        'disabled' => true,\n      ),") {
+		t.Fatalf("disabled-only entry not serialized like Magento:\n%s", php)
+	}
+}
+
+func TestEqualSortOrderKeepsDeclarationOrder(t *testing.T) {
+	classMap := map[string]*phpextract.ClassInfo{
+		"Foo\\Target": plClassInfo("Foo\\Target", nil, nil, []string{"save"}),
+		"Foo\\Zeta":   plClassInfo("Foo\\Zeta", nil, nil, []string{"afterSave"}),
+		"Foo\\Alpha":  plClassInfo("Foo\\Alpha", nil, nil, []string{"afterSave"}),
+	}
+	di := dixml.NewDiConfig()
+	di.Plugins["Foo\\Target"] = []dixml.Plugin{
+		{Name: "zeta", TypeName: "Foo\\Zeta"},
+		{Name: "alpha", TypeName: "Foo\\Alpha"},
+	}
+	compiled := CompilePluginList(di, classMap, nil, true)
+	got := compiled.Processed["Foo\\Target_save___self"].After
+	if len(got) != 2 || got[0] != "zeta" || got[1] != "alpha" {
+		t.Fatalf("after = %v, want declaration order [zeta alpha]", got)
+	}
+}

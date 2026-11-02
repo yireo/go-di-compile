@@ -31,4 +31,11 @@ type Args struct {
 	CompareFailOnDiff bool
 	// Continue when Magento-style constructor integrity validation fails
 	IgnoreConstructorIntegrity bool
+	// Discover modules from the filesystem (registration.php heuristics)
+	// instead of asking Magento's ComponentRegistrar
+	LegacyDiscovery bool
+	// Delete files under generated/code that this run did not generate
+	Prune bool
+	// Fail on problems that setup:di:compile would reject instead of warning
+	Strict bool
 }

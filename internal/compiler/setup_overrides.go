@@ -3,19 +3,20 @@ package compiler
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/yireo/go-di-compile/internal/dixml"
-	"github.com/yireo/go-di-compile/internal/ojson"
 )
 
-func applySetupDiCompileRuntimeOverrides(diConfig *dixml.DiConfig, magentoRoot string, modulePaths []string, phpBin string) {
+// applySetupDiCompileRuntimeOverrides mirrors DiCompileCommand::configureObjectManager.
+// comps are the registrar paths from PHP; when nil, paths are derived from
+// filesystem discovery (modulePaths).
+func applySetupDiCompileRuntimeOverrides(diConfig *dixml.DiConfig, magentoRoot string, modulePaths []string, comps *ComponentPaths) {
 	// configureObjectManager(): ClassesScanner.excludePatterns
-	applySetupClassesScannerExcludePatterns(diConfig, magentoRoot, modulePaths, phpBin)
+	applySetupClassesScannerExcludePatterns(diConfig, magentoRoot, modulePaths, comps)
 	// configureObjectManager(): ModificationChain.modificationsList
 	applySetupModificationChainOverride(diConfig)
 	// configureObjectManager(): PluginList.cache -> CompiledConfig (no Proxy)
@@ -23,19 +24,16 @@ func applySetupDiCompileRuntimeOverrides(diConfig *dixml.DiConfig, magentoRoot s
 	diConfig.RefreshLookupIndexes()
 }
 
-func applySetupClassesScannerExcludePatterns(diConfig *dixml.DiConfig, magentoRoot string, modulePaths []string, phpBin string) {
-	// Prefer PHP runtime registrar paths to mirror setup:di:compile exactly.
-	// Fallback to local discovery if bootstrap lookup fails.
-	var moduleRoots, libraryPaths []string
-	var setupRoot string
-	if paths, ok := loadSetupComponentPathsFromPhp(magentoRoot, phpBin); ok {
-		moduleRoots = paths.ModulePaths
-		libraryPaths = paths.LibraryPaths
-		setupRoot = paths.SetupPath
+func applySetupClassesScannerExcludePatterns(diConfig *dixml.DiConfig, magentoRoot string, modulePaths []string, comps *ComponentPaths) {
+	var applicationPatterns, frameworkPatterns, setupPatterns []string
+	if comps != nil {
+		// Same inputs as setup:di:compile: enabled module paths, registrar
+		// library paths and the setup path.
+		applicationPatterns, frameworkPatterns, setupPatterns = comps.ExcludePatterns()
 	} else {
-		setupRoot = setupPathJoin(magentoRoot, "setup")
-		libraryPaths = discoverFrameworkLibraryPaths(magentoRoot)
-		moduleRoots = []string{}
+		setupRoot := setupPathJoin(magentoRoot, "setup")
+		libraryPaths := discoverFrameworkLibraryPaths(magentoRoot)
+		moduleRoots := []string{}
 		for _, p := range modulePaths {
 			if setupPathStartsWith(p, setupRoot) {
 				continue
@@ -52,14 +50,10 @@ func applySetupClassesScannerExcludePatterns(diConfig *dixml.DiConfig, magentoRo
 			}
 			moduleRoots = append(moduleRoots, p)
 		}
+		applicationPatterns = buildSetupExcludedModulePatterns(moduleRoots)
+		frameworkPatterns = buildSetupExcludedLibraryPatterns(libraryPaths)
+		setupPatterns = []string{buildSetupExcludedSetupPattern(setupRoot)}
 	}
-
-	applicationPatterns := buildSetupExcludedModulePatterns(moduleRoots)
-	frameworkPatterns := buildSetupExcludedLibraryPatterns(libraryPaths)
-	setupPatterns := []string{fmt.Sprintf(
-		"#^(?:%s)(/[\\w]+)*/Test#",
-		regexQuoteForHash(strings.ToValidUTF8(setupRoot, "\uFFFD")),
-	)}
 
 	excludePatterns := dixml.Argument{
 		Kind: dixml.ArgArray,
@@ -274,6 +268,13 @@ func buildSetupExcludedModulePatterns(moduleRoots []string) []string {
 	}
 }
 
+func buildSetupExcludedSetupPattern(setupRoot string) string {
+	return fmt.Sprintf(
+		"#^(?:%s)(/[\\w]+)*/Test#",
+		regexQuoteForHash(strings.ToValidUTF8(setupRoot, "\uFFFD")),
+	)
+}
+
 func buildSetupExcludedLibraryPatterns(libraryPaths []string) []string {
 	if len(libraryPaths) == 0 {
 		return []string{}
@@ -310,114 +311,6 @@ func discoverFrameworkLibraryPaths(magentoRoot string) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// SetupComponentPaths is the JSON payload printed by the PHP registrar script.
-type SetupComponentPaths struct {
-	Modules   []string
-	Libraries []string
-	Setup     string
-}
-
-// SetupComponentPathsResolved holds registrar paths as filesystem paths.
-type SetupComponentPathsResolved struct {
-	ModulePaths  []string
-	LibraryPaths []string
-	SetupPath    string
-}
-
-const setupComponentPathsScript = `
-$root = rtrim((string)($argv[1] ?? ''), '/');
-if ($root === '' || !is_file($root . '/app/bootstrap.php')) {
-    echo 'null';
-    return;
-}
-require $root . '/app/bootstrap.php';
-$registrar = new \Magento\Framework\Component\ComponentRegistrar();
-$modules = array_values($registrar->getPaths(\Magento\Framework\Component\ComponentRegistrar::MODULE));
-$libraries = array_values($registrar->getPaths(\Magento\Framework\Component\ComponentRegistrar::LIBRARY));
-$setupPath = (new \Magento\Framework\App\Filesystem\DirectoryList($root))
-    ->getPath(\Magento\Framework\App\Filesystem\DirectoryList::SETUP);
-echo json_encode(
-    ['modules' => $modules, 'libraries' => $libraries, 'setup' => $setupPath],
-    JSON_UNESCAPED_SLASHES
-);
-`
-
-func loadSetupComponentPathsFromPhp(magentoRoot string, phpBin string) (SetupComponentPathsResolved, bool) {
-	cmd := exec.Command(phpBin, "-r", setupComponentPathsScript, magentoRoot)
-	stdout, err := cmd.Output()
-	if err != nil {
-		// Covers both spawn failure and non-zero exit status.
-		return SetupComponentPathsResolved{}, false
-	}
-
-	raw := strings.ToValidUTF8(string(stdout), "\uFFFD")
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || trimmed == "null" {
-		return SetupComponentPathsResolved{}, false
-	}
-	jsonStr := trimmed
-	if !strings.HasPrefix(trimmed, "{") {
-		start := strings.IndexByte(trimmed, '{')
-		if start < 0 {
-			return SetupComponentPathsResolved{}, false
-		}
-		end := strings.LastIndexByte(trimmed, '}')
-		if end < 0 {
-			return SetupComponentPathsResolved{}, false
-		}
-		if end < start {
-			return SetupComponentPathsResolved{}, false
-		}
-		jsonStr = trimmed[start : end+1]
-	}
-	parsed, ok := parseSetupComponentPaths(jsonStr)
-	if !ok {
-		return SetupComponentPathsResolved{}, false
-	}
-	return SetupComponentPathsResolved{
-		ModulePaths:  parsed.Modules,
-		LibraryPaths: parsed.Libraries,
-		SetupPath:    parsed.Setup,
-	}, true
-}
-
-// parseSetupComponentPaths mirrors serde's strict deserialisation of
-// SetupComponentPaths: all three fields required with the exact JSON types.
-func parseSetupComponentPaths(s string) (SetupComponentPaths, bool) {
-	v, err := ojson.ParseString(s)
-	if err != nil || v.Kind != ojson.Object {
-		return SetupComponentPaths{}, false
-	}
-	stringList := func(key string) ([]string, bool) {
-		arr := v.Get(key)
-		if arr == nil || arr.Kind != ojson.Array {
-			return nil, false
-		}
-		out := make([]string, 0, len(arr.Arr))
-		for _, item := range arr.Arr {
-			s, ok := item.AsString()
-			if !ok {
-				return nil, false
-			}
-			out = append(out, s)
-		}
-		return out, true
-	}
-	modules, ok := stringList("modules")
-	if !ok {
-		return SetupComponentPaths{}, false
-	}
-	libraries, ok := stringList("libraries")
-	if !ok {
-		return SetupComponentPaths{}, false
-	}
-	setup, ok := v.Get("setup").AsString()
-	if !ok {
-		return SetupComponentPaths{}, false
-	}
-	return SetupComponentPaths{Modules: modules, Libraries: libraries, Setup: setup}, true
 }
 
 func regexQuoteForHash(input string) string {

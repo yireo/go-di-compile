@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yireo/go-di-compile/internal/codegen"
+	"github.com/yireo/go-di-compile/internal/fsutil"
 	"github.com/yireo/go-di-compile/internal/phpextract"
 )
 
@@ -187,7 +188,7 @@ func localName(name string) string {
 
 // extReadUtf8File mirrors `std::fs::read_to_string` (fails on invalid UTF-8).
 func extReadUtf8File(path string) ([]byte, bool) {
-	content, err := os.ReadFile(path)
+	content, err := fsutil.ReadFile(path)
 	if err != nil || !utf8.Valid(content) {
 		return nil, false
 	}
@@ -201,11 +202,10 @@ func extPathExists(path string) bool {
 
 // ---------------------------------------------------------------------------
 
-func findExtensionAttributesFiles(magentoRoot string, modulePaths []string) []string {
+func findExtensionAttributesFiles(magentoRoot string, modulePaths []string, moduleOrder map[string]int) []string {
 	// Magento composes XML by module load order (app/etc/config.php), not by
 	// filesystem path order. Preserve that so generated Extension* method order
 	// matches PHP compile output.
-	moduleOrder := loadModuleOrderFromConfigPhp(magentoRoot)
 	type orderedFile struct {
 		order        uint64
 		discoveryIdx int

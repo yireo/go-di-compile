@@ -6,10 +6,11 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/yireo/go-di-compile/internal/fsutil"
 )
 
 // ParseDiXml parses a single di.xml file into a DiConfig.
@@ -19,7 +20,7 @@ func ParseDiXml(path string) (*DiConfig, error) {
 
 // ParseDiXmlImpl reads and parses a single di.xml file.
 func ParseDiXmlImpl(path string) (*DiConfig, error) {
-	content, err := os.ReadFile(path)
+	content, err := fsutil.ReadFile(path)
 	if err != nil {
 		return nil, &Error{Kind: ErrIo, Err: err}
 	}
@@ -277,18 +278,26 @@ func addPlugin(config *DiConfig, owner *string, attrs *attrMap) {
 		return
 	}
 	name := attrs.get("name")
-	pluginType := normalize(attrs.get("type"))
+	rawType := strings.TrimSpace(attrs.get("type"))
+	pluginType := normalize(rawType)
 	sortOrder := sortOrderOf(attrs)
+	_, hasSortOrder := attrs.lookup("sortOrder")
 	disabled := false
-	if s, ok := attrs.lookup("disabled"); ok {
-		disabled = s == "true"
+	disabledStr, hasDisabled := attrs.lookup("disabled")
+	if hasDisabled {
+		// Magento\Framework\Stdlib\BooleanUtils::toBoolean
+		disabledStr = strings.TrimSpace(disabledStr)
+		disabled = disabledStr == "true" || disabledStr == "1"
 	}
 	if name != "" && (pluginType != "" || disabled) {
 		config.Plugins[*owner] = append(config.Plugins[*owner], Plugin{
-			Name:      name,
-			TypeName:  pluginType,
-			SortOrder: sortOrder,
-			Disabled:  disabled,
+			Name:         name,
+			TypeName:     pluginType,
+			SortOrder:    sortOrder,
+			Disabled:     disabled,
+			RawTypeName:  rawType,
+			HasSortOrder: hasSortOrder,
+			HasDisabled:  hasDisabled,
 		})
 	}
 }

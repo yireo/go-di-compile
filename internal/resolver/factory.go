@@ -45,6 +45,15 @@ func DetectFactoriesFromConfigs(
 		globalVirtualTypeNames[k] = struct{}{}
 	}
 
+	// PHP class lookups are case-insensitive: a type hint with different
+	// casing still resolves to the existing class, so no factory is generated.
+	classKeysLc := make(map[string]struct{}, len(classMap))
+	simpleNames := make(map[string]struct{}, len(classMap))
+	for k, info := range classMap {
+		classKeysLc[dixml.AsciiLower(k)] = struct{}{}
+		simpleNames[info.Name] = struct{}{}
+	}
+
 	emit := func(candidate string, fromXML bool) {
 		factoryFqcn, ok := firstNonNullTypeHintArm(candidate)
 		if !ok {
@@ -66,6 +75,9 @@ func DetectFactoriesFromConfigs(
 		if _, exists := classMap[factoryFqcn]; exists {
 			return
 		}
+		if _, exists := classKeysLc[dixml.AsciiLower(factoryFqcn)]; exists {
+			return
+		}
 
 		target := mergedDiConfig.GetPreference(factoryFqcn)
 		var targetFqcn string
@@ -80,10 +92,8 @@ func DetectFactoriesFromConfigs(
 		// only when a class with the same simple name already exists somewhere in
 		// the class map (meaning the type hint resolved to the wrong namespace).
 		if !strings.Contains(factoryFqcn, "\\") {
-			for _, info := range classMap {
-				if info.Name == factoryFqcn {
-					return
-				}
+			if _, ok := simpleNames[factoryFqcn]; ok {
+				return
 			}
 		}
 

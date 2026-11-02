@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -107,6 +108,24 @@ func Run(a Args) int {
 	logx.Infof("go-di-compile starting\n  magento_root: %s\n  output:       %s", magentoRoot, generatedRoot)
 	totalStarted := time.Now()
 
+	// One-off PHP lookups that only depend on the Magento root run in the
+	// background while the filesystem work starts.
+	var components *componentLookup
+	if !a.LegacyDiscovery {
+		components = startComponentLookup(magentoRoot, a.FallbackPhp)
+	}
+	phpConstants := startPhpConstantsLookup(a.FallbackPhp, magentoRoot)
+	// With --incremental the run may end right after the fingerprint check,
+	// so the workers are only started once a compile is certain.
+	prewarmWorkers := func() {
+		if pool := phpworker.Global(); pool != nil {
+			pool.Prewarm(par.Jobs())
+		}
+	}
+	if !a.Incremental {
+		prewarmWorkers()
+	}
+
 	// Incremental cache
 	cachePath := filepath.Join(generatedRoot, ".di-compiler-cache.json")
 	var cache *IncrementalCache
@@ -120,11 +139,59 @@ func Run(a Args) int {
 	// Phase 1 + 2: Walk PHP files + extract ClassInfo (parallel)
 	// -----------------------------------------------------------------------
 	phase12Started := time.Now()
-	modulePaths := phpextract.ReadModulePaths(magentoRoot)
-	phpFiles := phpextract.WalkPhpFiles(modulePaths)
-	logx.Infof("Found %d PHP files", len(phpFiles))
+	comps, compsOK := components.wait()
+	if compsOK && (comps.Statuses == nil || len(comps.EnabledModules()) == 0) {
+		logx.Warnf("Could not read enabled modules from the deployment config; falling back to filesystem module discovery")
+		compsOK = false
+	}
+	if !compsOK {
+		comps = nil
+	}
+	var modulePaths, phpFiles []string
+	var enabledModules map[string]int
+	if comps != nil {
+		modulePaths = comps.ScanRoots()
+		phpFiles = phpextract.WalkMagentoPhpFiles(modulePaths, comps.ExcludeMatcher())
+		enabledModules = comps.ModuleOrder()
+		logx.Infof("Found %d PHP files in %d enabled modules, %d libraries and setup",
+			len(phpFiles), len(comps.EnabledModules()), len(comps.Libraries))
+	} else {
+		if !a.LegacyDiscovery {
+			logx.Warnf("Magento ComponentRegistrar lookup failed; using filesystem module discovery")
+		}
+		modulePaths = phpextract.ReadModulePaths(magentoRoot)
+		phpFiles = phpextract.WalkPhpFiles(modulePaths)
+		enabledModules = loadModuleOrderFromConfigPhp(magentoRoot)
+		logx.Infof("Found %d PHP files", len(phpFiles))
+	}
 
-	classMap, fallbacks, failures := extractClassMap(phpFiles)
+	// --incremental: skip the whole compile when no input or output changed.
+	runFpEligible := a.Incremental && !a.DryRun && !a.CompareArchive && !a.Validate
+	var runInputsFp string
+	if runFpEligible {
+		allDi := dixml.FindAllDiXmlFiles(magentoRoot, enabledModules)
+		extFiles := findExtensionAttributesFiles(magentoRoot, extensionAttrRoots(comps, modulePaths), enabledModules)
+		runInputsFp = computeRunInputsFp(runInputs{
+			args:        a,
+			magentoRoot: magentoRoot,
+			comps:       comps,
+			phpFiles:    phpFiles,
+			configFiles: collectRunConfigFiles(allDi, extFiles, modulePaths),
+		})
+		if prev, ok := loadRunFingerprint(generatedRoot); ok &&
+			prev.inputs == runInputsFp &&
+			prev.outputs == computeRunOutputsFp(codeRoot, metadataRoot) {
+			logx.Infof("No input or output changes since the last run; nothing to do")
+			logPhaseElapsed("Total", totalStarted)
+			return 0
+		}
+		removeRunFingerprint(generatedRoot)
+	}
+	if a.Incremental {
+		prewarmWorkers()
+	}
+
+	classMap, fallbacks, failures, extractionIssues := extractClassMap(phpFiles)
 	logx.Infof("Extracted %d classes  (%d fallbacks, %d failures)", len(classMap), fallbacks, failures)
 
 	if code, ok := checkConstructorIntegrity(classMap, a.IgnoreConstructorIntegrity); !ok {
@@ -136,7 +203,6 @@ func Run(a Args) int {
 	// Phase 3a: Parse + merge global di.xml files (for per-area metadata)
 	// -----------------------------------------------------------------------
 	phase3aStarted := time.Now()
-	enabledModules := loadModuleOrderFromConfigPhp(magentoRoot)
 	diXmlFiles := filterEnabledDiXml(
 		dixml.FindDiXmlFiles(magentoRoot, enabledModules),
 		enabledModules,
@@ -260,7 +326,7 @@ func Run(a Args) int {
 	// Phase 3c: Collect extension-attributes metadata (for Extension* artifacts)
 	// -----------------------------------------------------------------------
 	phase3cStarted := time.Now()
-	extensionAttrFiles := findExtensionAttributesFiles(magentoRoot, modulePaths)
+	extensionAttrFiles := findExtensionAttributesFiles(magentoRoot, extensionAttrRoots(comps, modulePaths), enabledModules)
 	extensionAttrMap := parseExtensionAttributesFiles(extensionAttrFiles)
 	extensionSpecs := collectExtensionSpecs(classMap, extensionAttrMap)
 	logPhaseElapsed("Phase 3c", phase3cStarted)
@@ -406,30 +472,52 @@ func Run(a Args) int {
 	)
 	logPhaseElapsed("Phase 4", phase4Started)
 
+	if a.Strict {
+		strictStarted := time.Now()
+		issues := runStrictChecks(strictInputs{
+			phpBin:             a.FallbackPhp,
+			magentoRoot:        magentoRoot,
+			setupPath:          strictSetupPath(comps, magentoRoot),
+			classMap:           classMap,
+			extractionIssues:   extractionIssues,
+			diXmlFiles:         allDiXmlFiles,
+			extensionAttrFiles: extensionAttrFiles,
+			globalDiConfig:     diConfig,
+			areaConfigs:        extraConfigs,
+			fullDiConfig:       fullDiConfig,
+			factories:          factories,
+			proxies:            proxies,
+			definitions:        strictDefinitions(interceptionClassMap, interceptors, factories, proxies),
+		})
+		logPhaseElapsed("Strict checks", strictStarted)
+		if code := reportStrictIssues(issues); code != 0 {
+			return code
+		}
+	}
+
 	// -----------------------------------------------------------------------
 	// Phase 5: Resolve arguments (global config for per-area override later)
 	// -----------------------------------------------------------------------
 	phase5Started := time.Now()
 
-	constMap := buildInitParameterConstMap(diConfig, classMap, a.FallbackPhp, magentoRoot)
+	constMap := buildInitParameterConstMap(diConfig, classMap, phpConstants.wait())
 	logx.Infof("Resolved %d PHP constant expressions for init_parameter", len(constMap))
 
-	argsMap := resolver.ResolveAllArguments(classMap, diConfig, constMap) // global only; per-area overrides applied later
-	logx.Infof("Resolved arguments for %d classes", len(argsMap))
-
-	// Build all_fqcns map for interception.php (all FQCNs → bool intercepted)
-	interceptedSet := make(map[string]struct{}, len(interceptors))
-	for _, s := range interceptors {
-		interceptedSet[s.Fqcn] = struct{}{}
-	}
-	allFqcnsPhase5 := make(map[string]bool, len(interceptionClassMap))
-	for fqcn := range interceptionClassMap {
-		_, intercepted := interceptedSet[fqcn]
-		allFqcnsPhase5[fqcn] = intercepted
-	}
 	logPhaseElapsed("Phase 5", phase5Started)
 
 	if a.DryRun {
+		// The global argument map is only reported here; metadata generation
+		// resolves arguments itself (per area) in Phase 7.
+		argsMap := resolver.ResolveAllArguments(classMap, diConfig, constMap)
+		interceptedSet := make(map[string]struct{}, len(interceptors))
+		for _, s := range interceptors {
+			interceptedSet[s.Fqcn] = struct{}{}
+		}
+		allFqcnsPhase5 := make(map[string]bool, len(interceptionClassMap))
+		for fqcn := range interceptionClassMap {
+			_, intercepted := interceptedSet[fqcn]
+			allFqcnsPhase5[fqcn] = intercepted
+		}
 		logx.Infof("Dry run — skipping file writes")
 		printSummary(interceptors, factories, proxies, argsMap, allFqcnsPhase5)
 		logPhaseElapsed("Total", totalStarted)
@@ -440,6 +528,7 @@ func Run(a Args) int {
 	// Phase 6: Generate PHP code files (parallel)
 	// -----------------------------------------------------------------------
 	phase6Started := time.Now()
+	codegen.SetCompactReturnTypes(laminasUsesCompactReturnTypes(magentoRoot))
 	totalToGenerate := len(interceptors) +
 		len(factories) +
 		len(proxies) +
@@ -447,7 +536,9 @@ func Run(a Args) int {
 		len(proxyDeferred) +
 		extensionInterfacesToGenerate +
 		extensionClassesToGenerate
+	generated := &generatedFiles{}
 	written := generateCodeFiles(&codeGenInputs{
+		generated:            generated,
 		args:                 a,
 		codeRoot:             codeRoot,
 		classMap:             classMap,
@@ -460,6 +551,11 @@ func Run(a Args) int {
 		extensionSpecs:       extensionSpecs,
 		total:                totalToGenerate,
 	})
+	if a.Prune {
+		if n := pruneGeneratedCode(codeRoot, generated); n > 0 {
+			logx.Infof("Pruned %d stale file(s) from %s", n, codeRoot)
+		}
+	}
 	logPhaseElapsed("Phase 6", phase6Started)
 
 	// -----------------------------------------------------------------------
@@ -490,6 +586,10 @@ func Run(a Args) int {
 		resolvedConstValues,
 		modulePaths,
 	)
+	// Magento also scans generated/code itself, so files this run did not
+	// write (stale or runtime-generated ones) feed into the metadata too.
+	generatedOnDisk := phpextract.WalkMagentoPhpFiles([]string{codeRoot}, nil)
+	newFp = mixForeignGeneratedFiles(newFp, generatedOnDisk, generated)
 	fpHit := false
 	if b, err := os.ReadFile(fpPath); err == nil {
 		fpHit = bytes.Equal(b, newFp[:])
@@ -519,12 +619,15 @@ func Run(a Args) int {
 			args:                 a,
 			magentoRoot:          magentoRoot,
 			codeRoot:             codeRoot,
+			generated:            generated,
+			generatedOnDisk:      generatedOnDisk,
 			metadataRoot:         metadataRoot,
 			enabledModules:       enabledModules,
 			diXmlFiles:           diXmlFiles,
 			diXmlFilesSet:        diXmlFilesSet,
 			areaDiXmlCache:       areaDiXmlCache,
 			modulePaths:          modulePaths,
+			components:           comps,
 			diConfig:             diConfig,
 			interceptionDiConfig: interceptionDiConfig,
 			classMap:             classMap,
@@ -557,6 +660,12 @@ func Run(a Args) int {
 		}
 		cache.save(cachePath)
 		logx.Debugf("Incremental cache saved to %s", cachePath)
+	}
+	if runFpEligible {
+		saveRunFingerprint(generatedRoot, runFingerprint{
+			inputs:  runInputsFp,
+			outputs: computeRunOutputsFp(codeRoot, metadataRoot),
+		})
 	}
 
 	if a.CompareArchive {
@@ -616,10 +725,17 @@ func Run(a Args) int {
 
 // extractClassMap runs Phase 1+2 extraction in parallel. Later files win on
 // duplicate FQCNs (input order), matching rayon's ordered collect.
-func extractClassMap(phpFiles []string) (map[string]*phpextract.ClassInfo, int, int) {
+func extractClassMap(phpFiles []string) (map[string]*phpextract.ClassInfo, int, int, []strictIssue) {
 	pb := progressBar(uint64(len(phpFiles)), "Extracting PHP classes")
 
 	var fallbackCount, failureCount atomic.Int64
+	var issuesMu sync.Mutex
+	var issues []strictIssue
+	addIssue := func(path, msg string) {
+		issuesMu.Lock()
+		issues = append(issues, strictIssue{subject: path, message: msg})
+		issuesMu.Unlock()
+	}
 
 	infos := par.FilterMap(phpFiles, func(path string) (*phpextract.ClassInfo, bool) {
 		result := phpextract.ExtractFile(path)
@@ -632,14 +748,17 @@ func extractClassMap(phpFiles []string) (map[string]*phpextract.ClassInfo, int, 
 		case phpextract.ExtractPhpFallbackFailed:
 			fallbackCount.Add(1)
 			logx.Warnf("Fallback failed for %s: %s", path, result.Err)
+			addIssue(path, "could not be parsed: "+result.Err)
 			return nil, false
 		case phpextract.ExtractLexError:
 			failureCount.Add(1)
 			logx.Warnf("Lex error for %s: %s", path, result.Err)
+			addIssue(path, "could not be parsed: "+result.Err)
 			return nil, false
 		case phpextract.ExtractParseFailure:
 			failureCount.Add(1)
 			logx.Warnf("Parse failure for %s: %s", path, result.Err)
+			addIssue(path, "could not be parsed: "+result.Err)
 			return nil, false
 		}
 		return nil, false
@@ -650,7 +769,7 @@ func extractClassMap(phpFiles []string) (map[string]*phpextract.ClassInfo, int, 
 	for _, info := range infos {
 		classMap[info.Fqcn] = info
 	}
-	return classMap, int(fallbackCount.Load()), int(failureCount.Load())
+	return classMap, int(fallbackCount.Load()), int(failureCount.Load()), issues
 }
 
 // checkConstructorIntegrity logs constructor integrity violations. It returns
@@ -704,8 +823,7 @@ func checkConstructorIntegrity(classMap map[string]*phpextract.ClassInfo, ignore
 func buildInitParameterConstMap(
 	diConfig *dixml.DiConfig,
 	classMap map[string]*phpextract.ClassInfo,
-	phpBin string,
-	magentoRoot string,
+	builtins map[string]string,
 ) map[string]string {
 	// Collect unique ClassName::CONST_NAME expressions from all di_config arguments
 	initExprs := map[string]struct{}{}
@@ -726,9 +844,9 @@ func buildInitParameterConstMap(
 	}
 
 	// Bootstrap PHP extension/built-in constants as baseline.
-	m := bootstrapPhpConstants(phpBin, magentoRoot)
-	if m == nil {
-		m = map[string]string{}
+	m := make(map[string]string, len(builtins))
+	for k, v := range builtins {
+		m[k] = v
 	}
 
 	// Source-scan: resolve ClassName::CONST_NAME expressions from PHP source files.
@@ -756,6 +874,7 @@ func buildInitParameterConstMap(
 
 type codeGenInputs struct {
 	args                 Args
+	generated            *generatedFiles
 	codeRoot             string
 	classMap             map[string]*phpextract.ClassInfo
 	interceptionClassMap map[string]*phpextract.ClassInfo
@@ -790,6 +909,7 @@ func generateCodeFiles(in *codeGenInputs) int {
 	var written atomic.Int64
 	writeOut := func(rel, content string) {
 		outPath := filepath.Join(in.codeRoot, rel)
+		in.generated.add(outPath, content)
 		if changed, err := codegen.WriteIfChanged(outPath, content); err == nil && changed {
 			written.Add(1)
 		}
@@ -1002,12 +1122,15 @@ type metadataPhase struct {
 	args                 Args
 	magentoRoot          string
 	codeRoot             string
+	generated            *generatedFiles
+	generatedOnDisk      []string
 	metadataRoot         string
 	enabledModules       map[string]int
 	diXmlFiles           []string
 	diXmlFilesSet        map[string]struct{}
 	areaDiXmlCache       map[string]*dixml.DiConfig
 	modulePaths          []string
+	components           *ComponentPaths
 	diConfig             *dixml.DiConfig
 	interceptionDiConfig *dixml.DiConfig
 	classMap             map[string]*phpextract.ClassInfo
@@ -1056,7 +1179,7 @@ func (m *metadataPhase) run() {
 		metadataBaseDiConfig,
 		a.MagentoRoot,
 		m.modulePaths,
-		a.FallbackPhp,
+		m.components,
 	)
 	applyResolvedConstantsToDiConfig(metadataBaseDiConfig, m.resolvedConstValues)
 	// Frozen from here on: the area loop shares it read-only.
@@ -1064,7 +1187,7 @@ func (m *metadataPhase) run() {
 	logx.Debugf("Phase 7 setup overrides: %v", time.Since(tSetup))
 
 	tClassmap := time.Now()
-	generatedClassMap := extractGeneratedClassMap(m.codeRoot)
+	generatedClassMap := extractGeneratedClassMap(m.codeRoot, m.generatedOnDisk, m.generated)
 	m.metadataClassMap = mergedClassMap(m.interceptionClassMap, generatedClassMap)
 	logx.Debugf("Phase 7 generated class map: %v", time.Since(tClassmap))
 	// Source-only FQCNs for null-emission filtering: PHP emits NULL only for scanned
@@ -1444,6 +1567,41 @@ func (m *metadataPhase) generateAreaConfig(area string) *dixml.DiConfig {
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
+
+// extensionAttrRoots returns the module roots whose etc/extension_attributes.xml
+// files are read: enabled registrar modules, or all discovered paths in
+// legacy discovery.
+func extensionAttrRoots(comps *ComponentPaths, modulePaths []string) []string {
+	if comps == nil {
+		return modulePaths
+	}
+	enabled := comps.EnabledModules()
+	out := make([]string, 0, len(enabled))
+	for _, m := range enabled {
+		out = append(out, m.Path)
+	}
+	return out
+}
+
+// phpConstantsLookup runs bootstrapPhpConstants in the background.
+type phpConstantsLookup struct {
+	done   chan struct{}
+	values map[string]string
+}
+
+func startPhpConstantsLookup(phpBin, magentoRoot string) *phpConstantsLookup {
+	l := &phpConstantsLookup{done: make(chan struct{})}
+	go func() {
+		defer close(l.done)
+		l.values = bootstrapPhpConstants(phpBin, magentoRoot)
+	}()
+	return l
+}
+
+func (l *phpConstantsLookup) wait() map[string]string {
+	<-l.done
+	return l.values
+}
 
 func runSortedSet(s map[string]struct{}) []string {
 	out := make([]string, 0, len(s))

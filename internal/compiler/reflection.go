@@ -1,7 +1,6 @@
 package compiler
 
 import (
-	"os"
 	"sort"
 	"strings"
 	"unicode"
@@ -443,7 +442,9 @@ func buildCaseIndex(classMap map[string]*phpextract.ClassInfo) map[string]string
 		// casing variants collide on the same lowercase FQCN.
 		var rank uint8 = 1
 		if info != nil {
-			if _, err := os.Stat(info.Path); err == nil {
+			// Synthetic entries carry placeholder paths; everything else was
+			// read from disk during the scan, so no stat is needed.
+			if info.Path != "" && !strings.HasPrefix(info.Path, "__generated__/") && !strings.HasPrefix(info.Path, "__reflected__/") {
 				rank = 0
 			}
 		}

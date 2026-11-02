@@ -1,0 +1,139 @@
+<?php
+// go-di-compile --strict helper. Loads <magento-root>/vendor/autoload.php, then
+// answers one request per stdin line with one JSON line on stdout:
+//
+//   class<TAB>FQCN<TAB>FILE   load the class like ClassesScanner (require_once
+//                             when not autoloadable) and run Magento's
+//                             ConstructorIntegrity validator when VALIDATE=1
+//                             is appended as a fourth field
+//   exists<TAB>FQCN           class_exists() || interface_exists()
+//   pref<TAB>FQCN             class_exists() and whether the class comes from
+//                             a PHP extension (preference targets)
+//   xml<TAB>FILE<TAB>SCHEMA   load the XML file and validate it against the
+//                             schema URN (empty: well-formedness only)
+//
+// A PHP fatal error kills the process; the shutdown handler still reports it
+// so the caller can attribute it to the current request and respawn.
+declare(strict_types=1);
+ini_set('display_errors', '0');
+ini_set('display_startup_errors', '0');
+error_reporting(E_ALL);
+
+$root = $argv[1] ?? '';
+if ($root === '' || !is_file($root . '/vendor/autoload.php')) {
+    fwrite(STDERR, "strict: missing magento root\n");
+    exit(1);
+}
+require $root . '/vendor/autoload.php';
+
+$answered = true;
+register_shutdown_function(function () use (&$answered) {
+    if ($answered) {
+        return;
+    }
+    $e = error_get_last();
+    $msg = $e ? ($e['message'] . ' in ' . $e['file'] . ':' . $e['line']) : 'PHP process exited unexpectedly';
+    echo json_encode(['error' => 'PHP fatal error: ' . $msg]), "\n";
+});
+
+function respond(array $data): void
+{
+    global $answered;
+    echo json_encode($data, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), "\n";
+    $answered = true;
+}
+
+function xml_errors(): string
+{
+    $out = [];
+    foreach (libxml_get_errors() as $err) {
+        $out[] = trim($err->message) . ' (line ' . $err->line . ')';
+    }
+    libxml_clear_errors();
+    return implode('; ', $out);
+}
+
+$integrity = null;
+while (($line = fgets(STDIN)) !== false) {
+    $line = rtrim($line, "\r\n");
+    if ($line === '') {
+        continue;
+    }
+    $answered = false;
+    $parts = explode("\t", $line);
+    try {
+        switch ($parts[0]) {
+            case 'class':
+                $class = $parts[1] ?? '';
+                $file = $parts[2] ?? '';
+                $validate = ($parts[3] ?? '') === '1';
+                $exists = false;
+                try {
+                    $exists = class_exists($class) || interface_exists($class) || trait_exists($class);
+                } catch (\RuntimeException $e) {
+                    $exists = false;
+                }
+                if (!$exists && $file !== '') {
+                    require_once $file;
+                }
+                if ($validate && class_exists($class, false)) {
+                    if ($integrity === null) {
+                        $integrity = new \Magento\Framework\Code\Validator\ConstructorIntegrity();
+                    }
+                    try {
+                        $integrity->validate($class);
+                    } catch (\Magento\Framework\Exception\ValidatorException $e) {
+                        respond(['error' => $e->getMessage()]);
+                        break;
+                    }
+                }
+                respond(['ok' => true]);
+                break;
+            case 'exists':
+                $class = $parts[1] ?? '';
+                $exists = false;
+                try {
+                    $exists = class_exists($class) || interface_exists($class);
+                } catch (\RuntimeException $e) {
+                    $exists = false;
+                }
+                respond(['exists' => $exists]);
+                break;
+            case 'pref':
+                $class = $parts[1] ?? '';
+                $exists = false;
+                try {
+                    $exists = class_exists($class);
+                } catch (\RuntimeException $e) {
+                    $exists = false;
+                }
+                $internal = $exists && (new \ReflectionClass($class))->getExtension() !== null;
+                respond(['exists' => $exists, 'internal' => $internal]);
+                break;
+            case 'xml':
+                $file = $parts[1] ?? '';
+                $schema = $parts[2] ?? '';
+                libxml_use_internal_errors(true);
+                libxml_clear_errors();
+                $dom = new \DOMDocument();
+                $content = @file_get_contents($file);
+                if ($content === false || !$dom->loadXML($content)) {
+                    respond(['error' => 'Malformed XML: ' . xml_errors()]);
+                    break;
+                }
+                if ($schema !== '') {
+                    $errors = \Magento\Framework\Config\Dom::validateDomDocument($dom, $schema);
+                    if ($errors) {
+                        respond(['error' => 'XSD validation failed: ' . implode('; ', array_map('strval', $errors))]);
+                        break;
+                    }
+                }
+                respond(['ok' => true]);
+                break;
+            default:
+                respond(['error' => 'unknown request']);
+        }
+    } catch (\Throwable $e) {
+        respond(['error' => get_class($e) . ': ' . $e->getMessage()]);
+    }
+}

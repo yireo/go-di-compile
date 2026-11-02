@@ -79,9 +79,14 @@ func mergeVirtualTypes(dst *DiConfig, src map[string]VirtualType) {
 	}
 }
 
-// mergePlugins merges by owner type, then by plugin name (last wins per name).
+// mergePlugins merges by owner type, then by plugin name, the way Magento's
+// Config\Dom merges <plugin> nodes: a later node only overrides the
+// attributes it sets, and a node without a type (e.g. a disabled-only
+// reference) is kept even when nothing declared the plugin before, so it can
+// disable an inherited plugin of the same name.
 func mergePlugins(dst *DiConfig, src map[string][]Plugin) {
-	for owner, srcPlugins := range src {
+	for _, owner := range sortedKeys(src) {
+		srcPlugins := src[owner]
 		dstPlugins, ok := dst.Plugins[owner]
 		if !ok {
 			dstPlugins = []Plugin{}
@@ -94,30 +99,28 @@ func mergePlugins(dst *DiConfig, src map[string][]Plugin) {
 					break
 				}
 			}
-			if idx >= 0 {
-				existing := &dstPlugins[idx]
-				if srcPlugin.TypeName == "" {
-					// Disabled-only override (no type attribute): preserve original type_name.
-					existing.Disabled = srcPlugin.Disabled
-					if srcPlugin.SortOrder != 0 {
-						existing.SortOrder = srcPlugin.SortOrder
-					}
-				} else {
-					wasDisabled := existing.Disabled
-					*existing = srcPlugin
-					// PHP "sticky disabled": once disabled by an explicit override, the plugin
-					// stays disabled even if a later module re-declares it as active.
-					if wasDisabled {
-						existing.Disabled = true
-					}
-				}
-			} else if srcPlugin.TypeName != "" {
-				// Only add a new plugin if it has a type; disabled-only entries with no prior
-				// declaration are no-ops.
+			if idx < 0 {
 				dstPlugins = append(dstPlugins, srcPlugin)
+				continue
 			}
+			mergePluginAttributes(&dstPlugins[idx], &srcPlugin)
 		}
 		dst.Plugins[owner] = dstPlugins
+	}
+}
+
+func mergePluginAttributes(existing, src *Plugin) {
+	if src.TypeName != "" {
+		existing.TypeName = src.TypeName
+		existing.RawTypeName = src.RawTypeName
+	}
+	if src.HasSortOrder {
+		existing.SortOrder = src.SortOrder
+		existing.HasSortOrder = true
+	}
+	if src.HasDisabled {
+		existing.Disabled = src.Disabled
+		existing.HasDisabled = true
 	}
 }
 

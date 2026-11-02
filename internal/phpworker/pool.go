@@ -72,6 +72,7 @@ type Pool struct {
 	phpBin      string
 	magentoRoot string
 	scriptPath  string
+	closed      bool
 }
 
 func (p *Pool) checkout() *worker {
@@ -115,15 +116,46 @@ func (p *Pool) Request(line string) (string, bool) {
 	return "", false
 }
 
+// Prewarm starts n workers in the background so their autoload bootstrap
+// overlaps with other work instead of delaying the first requests.
+func (p *Pool) Prewarm(n int) {
+	for i := 0; i < n; i++ {
+		go func() {
+			w := spawn(p.phpBin, p.magentoRoot, p.scriptPath)
+			if w == nil {
+				return
+			}
+			p.mu.Lock()
+			if p.closed {
+				p.mu.Unlock()
+				w.close()
+				return
+			}
+			p.all = append(p.all, w)
+			p.workers = append(p.workers, w)
+			p.mu.Unlock()
+		}()
+	}
+}
+
 // Close terminates all workers.
 func (p *Pool) Close() {
 	p.mu.Lock()
 	all := p.all
 	p.all = nil
 	p.workers = nil
+	p.closed = true
 	p.mu.Unlock()
+	// Workers hold no state worth a clean shutdown; kill them instead of
+	// waiting for each PHP process to tear down its loaded class graph.
 	for _, w := range all {
-		w.close()
+		_ = w.stdin.Close()
+		if w.cmd.Process != nil {
+			_ = w.cmd.Process.Kill()
+		}
+	}
+	for _, w := range all {
+		_ = w.cmd.Wait()
 	}
 }
 

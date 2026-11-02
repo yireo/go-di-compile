@@ -2,12 +2,12 @@ package compiler
 
 import (
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/yireo/go-di-compile/internal/dixml"
+	"github.com/yireo/go-di-compile/internal/fsutil"
 	"github.com/yireo/go-di-compile/internal/phpextract"
 )
 
@@ -241,7 +241,7 @@ func normalizeTypeName(typeName string) string {
 }
 
 func extractParentConstructorCallArgs(info *phpextract.ClassInfo) ([]ParentCallArg, bool) {
-	data, err := os.ReadFile(info.Path)
+	data, err := fsutil.ReadFile(info.Path)
 	if err != nil || !utf8.Valid(data) {
 		return nil, false
 	}

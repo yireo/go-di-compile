@@ -59,7 +59,7 @@ func TestSetupRuntimeOverridesWriteExpectedSetupArguments(t *testing.T) {
 	}
 
 	diConfig := dixml.NewDiConfig()
-	applySetupDiCompileRuntimeOverrides(diConfig, root, modulePaths, "php")
+	applySetupDiCompileRuntimeOverrides(diConfig, root, modulePaths, nil)
 
 	scanner, ok := diConfig.TypeConfigs["Magento\\Setup\\Module\\Di\\Code\\Reader\\ClassesScanner"]
 	if !ok {

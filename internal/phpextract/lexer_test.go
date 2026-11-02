@@ -250,3 +250,23 @@ func TestByRefWithSpaceIsNotIntersection(t *testing.T) {
 		t.Fatalf("param: %+v", m)
 	}
 }
+
+func TestNowdocClassConstantKeepsConstructor(t *testing.T) {
+	info := mustExtract(t, "<?php\nnamespace A;\nclass B\n{\n    private const X = <<<'LUA'\nreturn {a, b} -- (\"x\"|'y')\nLUA;\n\n    public function __construct($redis, bool $enabled = true) {}\n\n    public function foo(): int { return 1; }\n}\n")
+	if info.Constructor == nil || len(info.Constructor.Params) != 2 {
+		t.Fatalf("constructor lost: %+v", info.Constructor)
+	}
+	if len(info.PublicMethods) != 1 || info.PublicMethods[0].Name != "foo" {
+		t.Fatalf("methods: %+v", info.PublicMethods)
+	}
+}
+
+func TestFlexibleHeredocClosingMarker(t *testing.T) {
+	info := mustExtract(t, "<?php\nnamespace A;\nclass B\n{\n    public function __construct($redis)\n    {\n        $x = <<<EOT\n            hi }\n            EOT;\n        $y = sprintf(<<<\"SQL\"\n            SELECT 1\n            SQL, 1);\n    }\n\n    public function foo(): int { return 1; }\n}\n")
+	if info.Constructor == nil || len(info.Constructor.Params) != 1 {
+		t.Fatalf("constructor: %+v", info.Constructor)
+	}
+	if len(info.PublicMethods) != 1 || info.PublicMethods[0].Name != "foo" {
+		t.Fatalf("methods: %+v", info.PublicMethods)
+	}
+}

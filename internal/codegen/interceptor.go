@@ -98,7 +98,7 @@ func renderInterceptedMethod(m *phpextract.MethodSignature) (string, bool) {
 	s.WriteString("    public function " + referencePrefix + m.Name + "(")
 	s.WriteString(renderMethodParams(m.Params))
 	if m.ReturnType != nil {
-		s.WriteString(") : " + RenderTypeHint(*m.ReturnType))
+		s.WriteString(")" + returnTypeSeparator + RenderTypeHint(*m.ReturnType))
 	} else {
 		s.WriteByte(')')
 	}

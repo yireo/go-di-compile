@@ -11,14 +11,15 @@ package phpextract
 // contain PHP constant expressions like `ClassName::CONST_NAME`.
 
 import (
-	"os"
 	"unicode/utf8"
+
+	"github.com/yireo/go-di-compile/internal/fsutil"
 )
 
 // ExtractStringConstants extracts all string-literal class constants from a
 // PHP source file. Returns a map of `CONST_NAME → resolved_string_value`.
 func ExtractStringConstants(path string) map[string]string {
-	bytes, err := os.ReadFile(path)
+	bytes, err := fsutil.ReadFile(path)
 	if err != nil {
 		return map[string]string{}
 	}

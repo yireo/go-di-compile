@@ -17,13 +17,13 @@ func TestPreferenceLastWins(t *testing.T) {
 func TestPluginsMergedByName(t *testing.T) {
 	c1 := NewDiConfig()
 	c1.Plugins["Foo"] = []Plugin{
-		{Name: "p1", TypeName: "T1", SortOrder: 10},
-		{Name: "p2", TypeName: "T2", SortOrder: 20},
+		{Name: "p1", TypeName: "T1", SortOrder: 10, HasSortOrder: true},
+		{Name: "p2", TypeName: "T2", SortOrder: 20, HasSortOrder: true},
 	}
 	c2 := NewDiConfig()
 	c2.Plugins["Foo"] = []Plugin{
-		{Name: "p1", TypeName: "T1Updated", SortOrder: 5},
-		{Name: "p3", TypeName: "T3", SortOrder: 30},
+		{Name: "p1", TypeName: "T1Updated", SortOrder: 5, HasSortOrder: true},
+		{Name: "p3", TypeName: "T3", SortOrder: 30, HasSortOrder: true},
 	}
 
 	merged := MergeConfigs([]*DiConfig{c1, c2})
@@ -162,13 +162,14 @@ func TestApplyModuleConfigOnPrimaryKeepsNonOverriddenArguments(t *testing.T) {
 
 func TestPluginDisableIsStickyAcrossLaterRedeclarations(t *testing.T) {
 	c1 := NewDiConfig()
-	c1.Plugins["Foo\\Bar"] = []Plugin{{Name: "p", TypeName: "Foo\\Plugin", SortOrder: 10}}
+	c1.Plugins["Foo\\Bar"] = []Plugin{{Name: "p", TypeName: "Foo\\Plugin", SortOrder: 10, HasSortOrder: true}}
 	// Disabled-only override (no type) flips plugin off.
 	c2 := NewDiConfig()
-	c2.Plugins["Foo\\Bar"] = []Plugin{{Name: "p", TypeName: "", SortOrder: 0, Disabled: true}}
-	// Later redeclaration should not re-enable the plugin.
+	c2.Plugins["Foo\\Bar"] = []Plugin{{Name: "p", TypeName: "", SortOrder: 0, Disabled: true, HasDisabled: true}}
+	// A later redeclaration without a disabled attribute does not re-enable
+	// the plugin (Magento's DOM merge keeps the attribute).
 	c3 := NewDiConfig()
-	c3.Plugins["Foo\\Bar"] = []Plugin{{Name: "p", TypeName: "Foo\\Plugin\\Override", SortOrder: 20}}
+	c3.Plugins["Foo\\Bar"] = []Plugin{{Name: "p", TypeName: "Foo\\Plugin\\Override", SortOrder: 20, HasSortOrder: true}}
 
 	merged := MergeConfigs([]*DiConfig{c1, c2, c3})
 	var plugin *Plugin
@@ -236,5 +237,26 @@ func TestMergeIntoTypeConfigIndex(t *testing.T) {
 	MergeInto(dst, src)
 	if dst.IsShared("foo\\bar") {
 		t.Fatal("expected case-insensitive non-shared lookup")
+	}
+}
+
+func TestDisabledOnlyPluginWithoutDeclarationIsKept(t *testing.T) {
+	c1 := NewDiConfig()
+	c1.Plugins["Foo\\Child"] = []Plugin{{Name: "inherited", Disabled: true, HasDisabled: true}}
+	merged := MergeConfigs([]*DiConfig{c1})
+	ps := merged.Plugins["Foo\\Child"]
+	if len(ps) != 1 || !ps[0].Disabled || ps[0].TypeName != "" {
+		t.Fatalf("plugins = %+v", ps)
+	}
+}
+
+func TestPluginSortOrderKeptWhenRedeclaredWithoutIt(t *testing.T) {
+	c1 := NewDiConfig()
+	c1.Plugins["Foo"] = []Plugin{{Name: "p", TypeName: "T", SortOrder: 10, HasSortOrder: true}}
+	c2 := NewDiConfig()
+	c2.Plugins["Foo"] = []Plugin{{Name: "p", TypeName: "T2"}}
+	merged := MergeConfigs([]*DiConfig{c1, c2})
+	if p := merged.Plugins["Foo"][0]; p.SortOrder != 10 || p.TypeName != "T2" {
+		t.Fatalf("plugin = %+v", p)
 	}
 }

@@ -2,6 +2,8 @@
 package dixml
 
 import (
+	"fmt"
+	"hash/fnv"
 	"math"
 	"os"
 	"path/filepath"
@@ -10,7 +12,9 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/yireo/go-di-compile/internal/fsutil"
 	"github.com/yireo/go-di-compile/internal/logx"
+	"github.com/yireo/go-di-compile/internal/par"
 )
 
 // GetPreference resolves the concrete implementation for a given interface or abstract class.
@@ -285,19 +289,6 @@ func moduleIdxFor(moduleRoot string, moduleOrder map[string]int) int {
 	return noModuleIdx
 }
 
-func pushModuleDiPaths(moduleRoot string, priority uint8, moduleIdx int, area *string, out *[]diPathEntry) {
-	global := filepath.Join(moduleRoot, "etc/di.xml")
-	if pathExists(global) {
-		*out = append(*out, diPathEntry{priority, moduleIdx, global})
-	}
-	if area != nil {
-		areaDi := filepath.Join(moduleRoot, "etc", *area, "di.xml")
-		if pathExists(areaDi) {
-			*out = append(*out, diPathEntry{priority, moduleIdx, areaDi})
-		}
-	}
-}
-
 func shouldSkipScanDir(name string) bool {
 	switch name {
 	case ".git", "node_modules", "Test", "Tests", "test", "tests", "dev":
@@ -379,31 +370,166 @@ func cachedDiscoverModuleRoots(packageRoot string) []string {
 	return roots
 }
 
-// collectVendor collects `<base>/<module>/etc/di.xml` and optionally `<base>/<module>/etc/<area>/di.xml`.
-// For third-party packages, also honors nested module roots discovered via registration.php.
-func collectVendor(base string, priority uint8, area *string, moduleOrder map[string]int, out *[]diPathEntry, discoverNestedModules bool) {
-	if !isDir(base) {
-		return
+// diModuleRoot is a directory that may hold etc/di.xml files, with its merge
+// priority tier and module load-order index.
+type diModuleRoot struct {
+	priority  uint8
+	moduleIdx int
+	dir       string
+	// etc lists the etc/ entries; nil when etc/ is missing.
+	etcFiles map[string]struct{}
+	etcDirs  map[string]map[string]struct{}
+}
+
+func (r *diModuleRoot) has(area *string) bool {
+	if r.etcFiles == nil {
+		return false
 	}
-	entries, err := os.ReadDir(base)
+	if area == nil {
+		_, ok := r.etcFiles["di.xml"]
+		return ok
+	}
+	files, ok := r.etcDirs[*area]
+	if !ok {
+		return false
+	}
+	_, ok = files["di.xml"]
+	return ok
+}
+
+func newDiModuleRoot(priority uint8, moduleIdx int, dir string) diModuleRoot {
+	r := diModuleRoot{priority: priority, moduleIdx: moduleIdx, dir: dir}
+	etc := filepath.Join(dir, "etc")
+	entries, err := os.ReadDir(etc)
 	if err != nil {
-		return
+		return r
 	}
-	for _, entry := range entries {
-		p := filepath.Join(base, entry.Name())
-		if !isDir(p) {
+	r.etcFiles = map[string]struct{}{}
+	r.etcDirs = map[string]map[string]struct{}{}
+	for _, e := range entries {
+		entryIsDir := e.IsDir()
+		if e.Type()&os.ModeSymlink != 0 {
+			entryIsDir = isDir(filepath.Join(etc, e.Name()))
+		}
+		if !entryIsDir {
+			r.etcFiles[e.Name()] = struct{}{}
 			continue
 		}
-		// Direct module root (classic vendor/{vendor}/{module} layout)
-		pushModuleDiPaths(p, priority, moduleIdxFor(p, moduleOrder), area, out)
+		if !pathExists(filepath.Join(etc, e.Name(), "di.xml")) {
+			continue
+		}
+		r.etcDirs[e.Name()] = map[string]struct{}{"di.xml": {}}
+	}
+	return r
+}
 
-		// Nested module roots, e.g. package/src/<module>/registration.php
-		if discoverNestedModules {
-			for _, moduleRoot := range cachedDiscoverModuleRoots(p) {
-				pushModuleDiPaths(moduleRoot, priority, moduleIdxFor(moduleRoot, moduleOrder), area, out)
+// discoverDiModuleRoots lists every directory that can contribute di.xml
+// files: vendor/magento/*, other vendor packages (including nested module
+// roots found via registration.php) and app/code/*/*. app/etc is handled by
+// the caller.
+func discoverDiModuleRoots(magentoRoot string, moduleOrder map[string]int) []diModuleRoot {
+	type candidate struct {
+		priority uint8
+		dir      string
+		nested   bool
+	}
+	var candidates []candidate
+	vendorDirs := func(base string, priority uint8, nested bool) {
+		if !isDir(base) {
+			return
+		}
+		entries, err := os.ReadDir(base)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			p := filepath.Join(base, entry.Name())
+			if isDir(p) {
+				candidates = append(candidates, candidate{priority, p, nested})
 			}
 		}
 	}
+
+	// Priority 1: vendor/magento/*
+	vendorDirs(filepath.Join(magentoRoot, "vendor/magento"), 1, false)
+
+	// Priority 2: other vendor/vendor/* (non-magento); nested module roots,
+	// e.g. package/src/<module>/registration.php, are honoured too.
+	if vendors, err := os.ReadDir(filepath.Join(magentoRoot, "vendor")); err == nil {
+		for _, vendor := range vendors {
+			if vendor.Name() == "magento" {
+				continue
+			}
+			vendorDirs(filepath.Join(magentoRoot, "vendor", vendor.Name()), 2, true)
+		}
+	}
+
+	// Priority 3: app/code/*/*
+	if vendors, err := os.ReadDir(filepath.Join(magentoRoot, "app/code")); err == nil {
+		for _, vendor := range vendors {
+			vendorPath := filepath.Join(magentoRoot, "app/code", vendor.Name())
+			modules, err := os.ReadDir(vendorPath)
+			if err != nil {
+				continue
+			}
+			for _, module := range modules {
+				candidates = append(candidates, candidate{3, filepath.Join(vendorPath, module.Name()), false})
+			}
+		}
+	}
+
+	perCandidate := par.Map(candidates, func(c candidate) []diModuleRoot {
+		out := []diModuleRoot{newDiModuleRoot(c.priority, moduleIdxFor(c.dir, moduleOrder), c.dir)}
+		if c.nested {
+			for _, moduleRoot := range cachedDiscoverModuleRoots(c.dir) {
+				out = append(out, newDiModuleRoot(c.priority, moduleIdxFor(moduleRoot, moduleOrder), moduleRoot))
+			}
+		}
+		return out
+	})
+	var roots []diModuleRoot
+	for _, r := range perCandidate {
+		roots = append(roots, r...)
+	}
+	return roots
+}
+
+type diRootsCacheKey struct {
+	root  string
+	order string
+}
+
+func moduleOrderKey(moduleOrder map[string]int) string {
+	keys := make([]string, 0, len(moduleOrder))
+	for k := range moduleOrder {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	h := fnv.New64a()
+	for _, k := range keys {
+		fmt.Fprintf(h, "%s=%d;", k, moduleOrder[k])
+	}
+	return fmt.Sprintf("%d:%x", len(keys), h.Sum64())
+}
+
+var (
+	diRootsCacheMu sync.Mutex
+	diRootsCache   = map[diRootsCacheKey][]diModuleRoot{}
+)
+
+// cachedDiModuleRoots memoizes discoverDiModuleRoots per Magento root and
+// module-order map: the global, all-areas and per-area lookups of one compile
+// share a single filesystem scan.
+func cachedDiModuleRoots(magentoRoot string, moduleOrder map[string]int) []diModuleRoot {
+	key := diRootsCacheKey{root: magentoRoot, order: moduleOrderKey(moduleOrder)}
+	diRootsCacheMu.Lock()
+	defer diRootsCacheMu.Unlock()
+	if roots, ok := diRootsCache[key]; ok {
+		return roots
+	}
+	roots := discoverDiModuleRoots(magentoRoot, moduleOrder)
+	diRootsCache[key] = roots
+	return roots
 }
 
 // collectDiXmlFiles collects di.xml files with optional area overlay.
@@ -420,41 +546,14 @@ func collectDiXmlFiles(magentoRoot string, area *string, moduleOrder map[string]
 		paths = append(paths, diPathEntry{0, 0, appEtcDi})
 	}
 
-	// Priority 1: vendor/magento/*
-	collectVendor(filepath.Join(magentoRoot, "vendor/magento"), 1, area, moduleOrder, &paths, false)
-
-	// Priority 2: other vendor/vendor/* (non-magento)
-	if vendors, err := os.ReadDir(filepath.Join(magentoRoot, "vendor")); err == nil {
-		for _, vendor := range vendors {
-			if vendor.Name() == "magento" {
-				continue
-			}
-			collectVendor(filepath.Join(magentoRoot, "vendor", vendor.Name()), 2, area, moduleOrder, &paths, true)
+	roots := cachedDiModuleRoots(magentoRoot, moduleOrder)
+	for i := range roots {
+		r := &roots[i]
+		if r.has(nil) {
+			paths = append(paths, diPathEntry{r.priority, r.moduleIdx, filepath.Join(r.dir, "etc/di.xml")})
 		}
-	}
-
-	// Priority 3: app/code/*/*/etc/di.xml
-	if vendors, err := os.ReadDir(filepath.Join(magentoRoot, "app/code")); err == nil {
-		for _, vendor := range vendors {
-			vendorPath := filepath.Join(magentoRoot, "app/code", vendor.Name())
-			modules, err := os.ReadDir(vendorPath)
-			if err != nil {
-				continue
-			}
-			for _, module := range modules {
-				modulePath := filepath.Join(vendorPath, module.Name())
-				moduleIdx := moduleIdxFor(modulePath, moduleOrder)
-				global := filepath.Join(modulePath, "etc/di.xml")
-				if pathExists(global) {
-					paths = append(paths, diPathEntry{3, moduleIdx, global})
-				}
-				if area != nil {
-					areaDi := filepath.Join(modulePath, "etc", *area, "di.xml")
-					if pathExists(areaDi) {
-						paths = append(paths, diPathEntry{3, moduleIdx, areaDi})
-					}
-				}
-			}
+		if area != nil && r.has(area) {
+			paths = append(paths, diPathEntry{r.priority, r.moduleIdx, filepath.Join(r.dir, "etc", *area, "di.xml")})
 		}
 	}
 
@@ -484,7 +583,7 @@ func normalize(s string) string {
 //
 // Returns false if the file doesn't exist or has no `name="..."` attribute.
 func moduleNameFromModuleXml(moduleRoot string) (string, bool) {
-	data, err := os.ReadFile(filepath.Join(moduleRoot, "etc/module.xml"))
+	data, err := fsutil.ReadFile(filepath.Join(moduleRoot, "etc/module.xml"))
 	if err != nil || !utf8.Valid(data) {
 		return "", false
 	}

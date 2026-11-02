@@ -171,3 +171,18 @@ func splitFqcn(fqcn string) (string, string) {
 	}
 	return "", fqcn
 }
+
+// returnTypeSeparator is what goes between a method's closing parenthesis and
+// its return type. laminas-code wrote " : " for a long time; newer releases
+// (as shipped with current Magento 2.4) write ": ".
+var returnTypeSeparator = " : "
+
+// SetCompactReturnTypes selects the newer laminas-code ": " style. It must be
+// called before code generation starts.
+func SetCompactReturnTypes(compact bool) {
+	if compact {
+		returnTypeSeparator = ": "
+	} else {
+		returnTypeSeparator = " : "
+	}
+}

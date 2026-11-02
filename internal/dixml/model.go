@@ -94,9 +94,16 @@ func (c *DiConfig) InsertTypeConfigKey(name string) {
 
 type Plugin struct {
 	Name      string
-	TypeName  string
+	TypeName  string // normalized (no leading backslash); "" when no type attribute
 	SortOrder int32
 	Disabled  bool
+	// RawTypeName is the type attribute as written (Magento keeps it verbatim
+	// in plugin-list pluginData).
+	RawTypeName string
+	// HasSortOrder/HasDisabled record whether the merged XML node carries the
+	// attribute; Magento's DOM merge only overrides attributes that are set.
+	HasSortOrder bool
+	HasDisabled  bool
 }
 
 type VirtualType struct {

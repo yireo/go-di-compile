@@ -2,7 +2,8 @@ package phpextract
 
 import (
 	"os"
-	"sort"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/yireo/go-di-compile/internal/par"
@@ -166,27 +167,42 @@ type pathComponent struct {
 	name string
 }
 
-func pathComponents(p string) []pathComponent {
-	var comps []pathComponent
-	rest := p
-	if strings.HasPrefix(p, "/") {
-		comps = append(comps, pathComponent{kind: 0})
-		rest = strings.TrimLeft(p, "/")
-	} else if p == "." || strings.HasPrefix(p, "./") {
-		comps = append(comps, pathComponent{kind: 1})
-		rest = strings.TrimLeft(p[1:], "/")
+// pathCompIter yields the components of a path the way Rust's
+// Path::components does, without allocating.
+type pathCompIter struct {
+	s       string
+	started bool
+}
+
+func (it *pathCompIter) next() (pathComponent, bool) {
+	if !it.started {
+		it.started = true
+		if strings.HasPrefix(it.s, "/") {
+			it.s = strings.TrimLeft(it.s, "/")
+			return pathComponent{kind: 0}, true
+		}
+		if it.s == "." || strings.HasPrefix(it.s, "./") {
+			it.s = strings.TrimLeft(it.s[1:], "/")
+			return pathComponent{kind: 1}, true
+		}
 	}
-	for _, seg := range strings.Split(rest, "/") {
+	for it.s != "" {
+		seg := it.s
+		rest := ""
+		if i := strings.IndexByte(it.s, '/'); i >= 0 {
+			seg, rest = it.s[:i], it.s[i+1:]
+		}
+		it.s = rest
 		switch seg {
 		case "", ".":
 			continue
 		case "..":
-			comps = append(comps, pathComponent{kind: 2})
+			return pathComponent{kind: 2}, true
 		default:
-			comps = append(comps, pathComponent{kind: 3, name: seg})
+			return pathComponent{kind: 3, name: seg}, true
 		}
 	}
-	return comps
+	return pathComponent{}, false
 }
 
 // ComparePaths compares two paths the way Rust's `Path` `Ord` does
@@ -195,9 +211,18 @@ func ComparePaths(a, b string) int {
 	if a == b {
 		return 0
 	}
-	ca, cb := pathComponents(a), pathComponents(b)
-	for i := 0; i < len(ca) && i < len(cb); i++ {
-		x, y := ca[i], cb[i]
+	ia, ib := pathCompIter{s: a}, pathCompIter{s: b}
+	for {
+		x, okA := ia.next()
+		y, okB := ib.next()
+		switch {
+		case !okA && !okB:
+			return 0
+		case !okA:
+			return -1
+		case !okB:
+			return 1
+		}
 		if x.kind != y.kind {
 			if x.kind < y.kind {
 				return -1
@@ -211,13 +236,6 @@ func ComparePaths(a, b string) int {
 			return 1
 		}
 	}
-	switch {
-	case len(ca) < len(cb):
-		return -1
-	case len(ca) > len(cb):
-		return 1
-	}
-	return 0
 }
 
 func containsPath(paths []string, p string) bool {
@@ -231,7 +249,7 @@ func containsPath(paths []string, p string) bool {
 
 // sortDedupPaths mirrors `paths.sort(); paths.dedup();` on a Vec<PathBuf>.
 func sortDedupPaths(paths []string) []string {
-	sort.SliceStable(paths, func(i, j int) bool { return ComparePaths(paths[i], paths[j]) < 0 })
+	slices.SortStableFunc(paths, ComparePaths)
 	out := paths[:0]
 	for i, p := range paths {
 		if i > 0 && ComparePaths(out[len(out)-1], p) == 0 {
@@ -258,4 +276,82 @@ func rustParentRel(p string) (string, bool) {
 		return "/", true
 	}
 	return parent, true
+}
+
+// WalkMagentoPhpFiles lists PHP files the way Magento's ClassesScanner does:
+// symlinks are followed, hidden directories are entered, files whose name
+// starts with "." are skipped, and exclude is called with each file's real
+// path. Returned paths are real paths, sorted and deduplicated.
+func WalkMagentoPhpFiles(roots []string, exclude func(realPath string) bool) []string {
+	perRoot := par.Map(roots, func(root string) []string {
+		real, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return nil
+		}
+		if abs, err := filepath.Abs(real); err == nil {
+			real = abs
+		}
+		st, err := os.Stat(real)
+		if err != nil || !st.IsDir() {
+			return nil
+		}
+		var out []string
+		visited := map[string]struct{}{}
+		walkMagentoDir(real, visited, exclude, &out)
+		return out
+	})
+	files := []string{}
+	for _, f := range perRoot {
+		files = append(files, f...)
+	}
+	return sortDedupPaths(files)
+}
+
+// walkMagentoDir walks realDir (already symlink-free). visited guards against
+// symlink cycles.
+func walkMagentoDir(realDir string, visited map[string]struct{}, exclude func(string) bool, out *[]string) {
+	if _, seen := visited[realDir]; seen {
+		return
+	}
+	visited[realDir] = struct{}{}
+	entries, err := os.ReadDir(realDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		path := realDir + "/" + name
+		typ := e.Type()
+		if typ&os.ModeSymlink != 0 {
+			target, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				continue
+			}
+			st, err := os.Stat(target)
+			if err != nil {
+				continue
+			}
+			if st.IsDir() {
+				walkMagentoDir(target, visited, exclude, out)
+				continue
+			}
+			if !st.Mode().IsRegular() {
+				continue
+			}
+			path = target
+		} else if typ.IsDir() {
+			walkMagentoDir(path, visited, exclude, out)
+			continue
+		} else if !typ.IsRegular() {
+			continue
+		}
+		// SplFileInfo checks are made on the iterated entry name.
+		if strings.HasPrefix(name, ".") || filepath.Ext(name) != ".php" {
+			continue
+		}
+		if exclude != nil && exclude(path) {
+			continue
+		}
+		*out = append(*out, path)
+	}
 }

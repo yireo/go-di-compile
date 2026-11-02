@@ -169,7 +169,7 @@ func computePhase7Fp(
 	modulePaths []string,
 ) [8]byte {
 	h := fnv.New64a()
-	fpWriteU64(h, 4) // version — bump to force cache invalidation on codegen changes
+	fpWriteU64(h, 5) // version — bump to force cache invalidation on codegen changes
 
 	// --- class_map: FQCN + full ClassInfo content ---
 	classKeys := fpSortedKeys(classMap)

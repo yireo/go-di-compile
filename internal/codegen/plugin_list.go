@@ -21,11 +21,49 @@ const (
 	listenerAfter  uint8 = 4
 )
 
+// PluginConfig is one plugin entry as PluginListGenerator holds it: a PHP
+// array with the keys sortOrder, disabled and instance. Keys records which
+// keys are set, in PHP array order (array_replace_recursive appends new keys).
 type PluginConfig struct {
 	Name      string
 	SortOrder int32
 	Instance  string
 	Disabled  bool
+	Keys      []string
+}
+
+const (
+	pluginKeySortOrder = "sortOrder"
+	pluginKeyDisabled  = "disabled"
+	pluginKeyInstance  = "instance"
+)
+
+func (p *PluginConfig) hasKey(k string) bool {
+	for _, have := range p.Keys {
+		if have == k {
+			return true
+		}
+	}
+	return false
+}
+
+// replaceFrom applies array_replace_recursive($p, $src) for one plugin.
+func (p *PluginConfig) replaceFrom(src *PluginConfig) {
+	keys := append([]string(nil), p.Keys...)
+	for _, k := range src.Keys {
+		switch k {
+		case pluginKeySortOrder:
+			p.SortOrder = src.SortOrder
+		case pluginKeyDisabled:
+			p.Disabled = src.Disabled
+		case pluginKeyInstance:
+			p.Instance = src.Instance
+		}
+		if !p.hasKey(k) {
+			keys = append(keys, k)
+		}
+	}
+	p.Keys = keys
 }
 
 type ProcessedMethod struct {
@@ -235,7 +273,11 @@ func clonePluginConfigs(src []PluginConfig) []PluginConfig {
 	if src == nil {
 		return nil
 	}
-	return append([]PluginConfig(nil), src...)
+	out := append([]PluginConfig(nil), src...)
+	for i := range out {
+		out[i].Keys = append([]string(nil), out[i].Keys...)
+	}
+	return out
 }
 
 // inheritPlugins returns (plugins, true) for Rust `Some(plugins)` and (nil, false) for `None`.
@@ -293,13 +335,10 @@ func inheritPlugins(
 				sortedPlugins = append(sortedPlugins, p)
 			}
 		}
-		// TKT-050: secondary sort by name for deterministic tiebreak (matches PHP behaviour)
+		// PluginListGenerator uses uasort on sortOrder only; PHP 8 sorting is
+		// stable, so equal sortOrders keep their merge (insertion) order.
 		sort.SliceStable(sortedPlugins, func(i, j int) bool {
-			a, b := sortedPlugins[i], sortedPlugins[j]
-			if a.SortOrder != b.SortOrder {
-				return a.SortOrder < b.SortOrder
-			}
-			return a.Name < b.Name
+			return sortedPlugins[i].SortOrder < sortedPlugins[j].SortOrder
 		})
 		for i := range sortedPlugins {
 			sortedPlugins[i].Instance = normalize(sortedPlugins[i].Instance)
@@ -347,57 +386,143 @@ func inheritPlugins(
 		}
 	}
 
+	// PluginListGenerator::inheritPlugins returns its local $plugins, from
+	// which disabled plugins were unset while building the processed map; only
+	// later (cached) calls return the stored list that still contains them.
 	if v := inherited[typeName]; v != nil {
-		return clonePluginConfigs(*v), true
+		fresh := make([]PluginConfig, 0, len(*v))
+		for _, p := range clonePluginConfigs(*v) {
+			if !p.Disabled {
+				fresh = append(fresh, p)
+			}
+		}
+		return fresh, true
 	}
 	return nil, false
 }
 
+// getParents mirrors Relations\Runtime::getParents + ClassReader::getParents:
+// interfaces and traits have no parents (class_exists() is false for them);
+// a class yields its parent class followed by the interfaces it implements
+// that the parent does not, in class_implements() order. A class without a
+// parent yields a leading "" (PHP null) before its interfaces.
 func getParents(typeName string, classMap map[string]*phpextract.ClassInfo) []string {
+	info, ok := classMap[typeName]
+	if !ok || info.Kind == phpextract.KindInterface || info.Kind == phpextract.KindTrait {
+		return nil
+	}
+	all := classImplements(typeName, classMap, map[string]struct{}{})
+	if info.Extends != nil && normalize(*info.Extends) != "" {
+		parent := normalize(*info.Extends)
+		parentAll := classImplements(parent, classMap, map[string]struct{}{})
+		inParent := make(map[string]struct{}, len(parentAll))
+		for _, i := range parentAll {
+			inParent[i] = struct{}{}
+		}
+		relations := []string{parent}
+		for _, i := range all {
+			if _, ok := inParent[i]; !ok {
+				relations = append(relations, i)
+			}
+		}
+		return relations
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	return append([]string{""}, all...)
+}
+
+// classImplements approximates PHP's class_implements() order: the parent's
+// interface table, then the declared interfaces, then each declared
+// interface's own table, without duplicates. Types missing from classMap
+// contribute only themselves.
+func classImplements(typeName string, classMap map[string]*phpextract.ClassInfo, visiting map[string]struct{}) []string {
 	info, ok := classMap[typeName]
 	if !ok {
 		return nil
 	}
+	if _, loop := visiting[typeName]; loop {
+		return nil
+	}
+	visiting[typeName] = struct{}{}
+	defer delete(visiting, typeName)
 
-	var relations []string
-	if info.Extends != nil {
-		parent := normalize(*info.Extends)
-		if parent != "" {
-			relations = append(relations, parent)
+	var out []string
+	seen := map[string]struct{}{}
+	add := func(name string) {
+		if name == "" {
+			return
+		}
+		if _, dup := seen[name]; !dup {
+			seen[name] = struct{}{}
+			out = append(out, name)
 		}
 	}
-	for _, iface := range info.Implements {
-		iface = normalize(iface)
-		if iface != "" {
-			relations = append(relations, iface)
+	var declared []string
+	if info.Kind == phpextract.KindInterface {
+		if info.Extends != nil {
+			declared = append(declared, normalize(*info.Extends))
+		}
+	} else if info.Extends != nil {
+		for _, i := range classImplements(normalize(*info.Extends), classMap, visiting) {
+			add(i)
 		}
 	}
-	return relations
+	for _, i := range info.Implements {
+		declared = append(declared, normalize(i))
+	}
+	for _, i := range declared {
+		add(i)
+	}
+	for _, i := range declared {
+		for _, j := range classImplements(i, classMap, visiting) {
+			add(j)
+		}
+	}
+	return out
 }
 
+// mergePluginLists is array_replace_recursive($dst, $src) on plugin maps.
 func mergePluginLists(dst *[]PluginConfig, src []PluginConfig) {
 	for _, srcPlugin := range src {
 		found := false
 		for i := range *dst {
 			if (*dst)[i].Name == srcPlugin.Name {
-				(*dst)[i] = srcPlugin
+				(*dst)[i].replaceFrom(&srcPlugin)
 				found = true
 				break
 			}
 		}
 		if !found {
-			*dst = append(*dst, srcPlugin)
+			cp := srcPlugin
+			cp.Keys = append([]string(nil), srcPlugin.Keys...)
+			*dst = append(*dst, cp)
 		}
 	}
 }
 
+// fromDiPlugin mirrors ObjectManager\Config\Mapper\Dom: sortOrder is always
+// set, disabled and instance only when the merged node has the attribute.
+// The instance is kept verbatim; inheritPlugins trims it.
 func fromDiPlugin(plugin *dixml.Plugin) PluginConfig {
-	return PluginConfig{
+	pc := PluginConfig{
 		Name:      plugin.Name,
 		SortOrder: plugin.SortOrder,
-		Instance:  normalize(plugin.TypeName),
 		Disabled:  plugin.Disabled,
+		Keys:      []string{pluginKeySortOrder},
 	}
+	if plugin.HasDisabled || plugin.Disabled {
+		pc.Keys = append(pc.Keys, pluginKeyDisabled)
+	}
+	if plugin.TypeName != "" {
+		pc.Instance = plugin.RawTypeName
+		if pc.Instance == "" {
+			pc.Instance = plugin.TypeName
+		}
+		pc.Keys = append(pc.Keys, pluginKeyInstance)
+	}
+	return pc
 }
 
 func pluginMethodTypes(
@@ -481,10 +606,15 @@ func serializePluginMap(out *strings.Builder, plugins []PluginConfig, indent int
 	for i := range plugins {
 		plugin := &plugins[i]
 		fmt.Fprintf(out, "%s'%s' => \n%sarray (\n", pad, EscapePhp(plugin.Name), pad)
-		fmt.Fprintf(out, "%s  'sortOrder' => %d,\n", pad, plugin.SortOrder)
-		fmt.Fprintf(out, "%s  'instance' => '%s',\n", pad, EscapePhp(plugin.Instance))
-		if plugin.Disabled {
-			fmt.Fprintf(out, "%s  'disabled' => true,\n", pad)
+		for _, k := range plugin.Keys {
+			switch k {
+			case pluginKeySortOrder:
+				fmt.Fprintf(out, "%s  'sortOrder' => %d,\n", pad, plugin.SortOrder)
+			case pluginKeyDisabled:
+				fmt.Fprintf(out, "%s  'disabled' => %t,\n", pad, plugin.Disabled)
+			case pluginKeyInstance:
+				fmt.Fprintf(out, "%s  'instance' => '%s',\n", pad, EscapePhp(plugin.Instance))
+			}
 		}
 		fmt.Fprintf(out, "%s),\n", pad)
 	}

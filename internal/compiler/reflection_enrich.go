@@ -1,9 +1,13 @@
 package compiler
 
 import (
+	"encoding/binary"
+	"hash/fnv"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/yireo/go-di-compile/internal/dixml"
 	"github.com/yireo/go-di-compile/internal/par"
@@ -162,12 +166,53 @@ func constructorDefaultsNeedConstantReflection(params []phpextract.ConstructorPa
 	return false
 }
 
-func extractGeneratedClassMap(codeRoot string) map[string]*phpextract.ClassInfo {
-	if st, err := os.Stat(codeRoot); err != nil || !st.IsDir() {
-		return map[string]*phpextract.ClassInfo{}
+// generatedFiles records the content of every file produced in Phase 6, keyed
+// by output path, so Phase 7 can parse it without reading it back from disk.
+type generatedFiles struct {
+	files sync.Map
+}
+
+func (g *generatedFiles) add(path, content string) {
+	if g != nil {
+		g.files.Store(path, content)
 	}
-	files := phpextract.WalkPhpFiles([]string{codeRoot})
+}
+
+func (g *generatedFiles) get(path string) (string, bool) {
+	if g == nil {
+		return "", false
+	}
+	v, ok := g.files.Load(path)
+	if !ok {
+		return "", false
+	}
+	return v.(string), true
+}
+
+// extractGeneratedClassMap scans generated/code like Magento's
+// "generated_helpers" compile path: every PHP file counts, including files in
+// Test directories and files this run did not produce. Files written in this
+// run are parsed from memory.
+// files is the WalkMagentoPhpFiles listing of codeRoot.
+func extractGeneratedClassMap(codeRoot string, files []string, generated *generatedFiles) map[string]*phpextract.ClassInfo {
+	// The walk returns real paths; generated files are keyed by output path.
+	realRoot := codeRoot
+	if r, err := filepath.EvalSymlinks(codeRoot); err == nil {
+		if abs, err := filepath.Abs(r); err == nil {
+			realRoot = abs
+		}
+	}
 	extracted := par.FilterMap(files, func(path string) (*phpextract.ClassInfo, bool) {
+		key := path
+		if strings.HasPrefix(path, realRoot+"/") {
+			key = codeRoot + path[len(realRoot):]
+		}
+		if content, ok := generated.get(key); ok {
+			info, err := phpextract.LexerExtractBytes(path, []byte(content))
+			if err == nil && info != nil {
+				return info, true
+			}
+		}
 		res := phpextract.ExtractFile(path)
 		if res.Status == phpextract.ExtractOK && res.Info != nil {
 			return res.Info, true
@@ -192,5 +237,59 @@ func mergedClassMap(base, extra map[string]*phpextract.ClassInfo) map[string]*ph
 	for fqcn, info := range extra {
 		out[fqcn] = info
 	}
+	return out
+}
+
+// pruneGeneratedCode deletes PHP files under codeRoot that this run did not
+// generate (left over from removed modules or plugins, or generated on the fly
+// by Magento at runtime) and removes directories left empty. It returns the
+// number of deleted files.
+func pruneGeneratedCode(codeRoot string, generated *generatedFiles) int {
+	removed := 0
+	var dirs []string
+	_ = filepath.WalkDir(codeRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != codeRoot {
+				dirs = append(dirs, path)
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".php") {
+			return nil
+		}
+		if _, ok := generated.get(path); ok {
+			return nil
+		}
+		if os.Remove(path) == nil {
+			removed++
+		}
+		return nil
+	})
+	// Deepest first, so parents empty out after their children.
+	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
+	for _, d := range dirs {
+		_ = os.Remove(d) // only succeeds when empty
+	}
+	return removed
+}
+
+// mixForeignGeneratedFiles folds the paths of PHP files under generated/code
+// that this run did not generate into a Phase 7 fingerprint.
+// files is the WalkMagentoPhpFiles listing of codeRoot.
+func mixForeignGeneratedFiles(fp [8]byte, files []string, generated *generatedFiles) [8]byte {
+	h := fnv.New64a()
+	h.Write(fp[:])
+	for _, path := range files {
+		if _, ok := generated.get(path); ok {
+			continue
+		}
+		h.Write([]byte(path))
+		h.Write([]byte{0})
+	}
+	var out [8]byte
+	binary.LittleEndian.PutUint64(out[:], h.Sum64())
 	return out
 }

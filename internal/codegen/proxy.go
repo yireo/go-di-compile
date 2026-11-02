@@ -146,7 +146,7 @@ func GenerateProxy(spec *resolver.ProxySpec, targetInfo *phpextract.ClassInfo) s
 		method := &publicMethods[i]
 		if method.Name == "_resetState" {
 			renderedMethods = append(renderedMethods,
-				"    /**\n     * Reset state of proxied instance\n     */\n    public function _resetState() : void\n    {\n        if ($this->_subject) {\n            $this->_subject->_resetState(); \n        }\n    }\n")
+				"    /**\n     * Reset state of proxied instance\n     */\n    public function _resetState()"+returnTypeSeparator+"void\n    {\n        if ($this->_subject) {\n            $this->_subject->_resetState(); \n        }\n    }\n")
 			continue
 		}
 		if rendered, ok := renderProxyMethod(method); ok {
@@ -202,7 +202,7 @@ func renderProxyMethod(m *phpextract.MethodSignature) (string, bool) {
 	s.WriteString(strings.Join(paramsStr, ", "))
 
 	if m.ReturnType != nil {
-		s.WriteString(") : " + RenderTypeHint(*m.ReturnType))
+		s.WriteString(")" + returnTypeSeparator + RenderTypeHint(*m.ReturnType))
 	} else {
 		s.WriteByte(')')
 	}

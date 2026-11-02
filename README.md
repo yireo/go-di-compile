@@ -14,12 +14,40 @@ rewritten.
 - Flags are the same, except the binary is called `go-di-compile`.
 - The lexer also accepts by-reference parameters written with a space (`array & $items`). The Rust lexer
   rejected these and relied on tree-sitter.
+- Modules come from Magento's own `ComponentRegistrar` and deployment config, like `setup:di:compile`: only
+  enabled modules are scanned, with the same `Test`/`tests` exclusions, following symlinks. Use
+  `--legacy-discovery` for the old `registration.php` scan.
+- Plugin lists follow `PluginListGenerator` more closely: stable sorting by `sortOrder` (no name tie-break),
+  `disabled`-only plugin references that switch off inherited plugins, and Magento's class-parent rules.
+- Heredoc/nowdoc parsing handles PHP 7.3+ indented closing markers and class constants.
+- Return types are written as `): type` when the installed laminas-code does so.
 
 ## Parity
 
 On three Magento 2.4 projects (up to 3,740 interceptors and 5,449 generated files), `generated/code` and
-`generated/metadata` are byte-identical to the output of `fast-di-compile` v1.0.3. On the largest project the
+`generated/metadata` were byte-identical to the output of `fast-di-compile` v1.0.3. On the largest project the
 compile took 6.0s, against 11.6s for the Rust binary.
+
+Against Magento's own `setup:di:compile` (Magento 2.4 with framework 103.0.9, 395 enabled modules, 5,500
+generated files), `generated/code` is byte-identical apart from four classes that `bin/magento` itself
+generates at runtime for a disabled module. The metadata still differs in some details (for example plugin-list
+cache entries for library classes outside the scanned modules); check your own project with
+`--compare-archive`. That compile takes about 1.3s, against 31s for PHP.
+
+### How safe is a successful run?
+
+By default go-di-compile generates code; it does not check it. A successful run does not prove that
+`setup:di:compile` would succeed. Run with `--strict` to check for the problems that make the PHP compile fail:
+
+- PHP fatal errors when loading a scanned class (syntax errors, missing parents, unimplemented methods)
+- Magento's `ConstructorIntegrity` validator (wrong `parent::__construct()` calls, missing constructor types)
+- malformed `di.xml` and `extension_attributes.xml`, and XSD violations such as unknown nodes
+- plugin classes, factory and proxy source classes, and preference targets that do not exist or are outside
+  the compiled modules
+- files the lexer cannot parse
+
+These checks use Magento's own PHP code where possible and add about half a second. Even with `--strict`,
+keep running `bin/magento setup:di:compile` in CI or before deployment.
 
 ## Build
 
@@ -52,7 +80,10 @@ Output goes to `<magento-root>/generated/code` and `<magento-root>/generated/met
 | `--output DIR` | Output folder (default `<magento-root>/generated`) |
 | `-j`, `--jobs N` | Parallel workers (default: CPU count) |
 | `--fallback-php BIN` | PHP executable for reflection workers and fallback parsing (default `php`) |
-| `--incremental` | Skip unchanged inputs using a fingerprint cache |
+| `--incremental` | Skip the whole compile when no input or generated file changed since the last run |
+| `--strict` | Fail on problems that `setup:di:compile` would reject (see above) |
+| `--prune` | Delete files under `generated/code` that this run did not generate |
+| `--legacy-discovery` | Find modules by scanning for `registration.php` instead of asking Magento |
 | `--dry-run` | Do not write output files |
 | `-v`, `--verbose` | Detailed logs and timings |
 | `--validate --php-generated DIR` | Validate output against PHP ground truth |
@@ -60,8 +91,13 @@ Output goes to `<magento-root>/generated/code` and `<magento-root>/generated/met
 | `--ignore-constructor-integrity` | Continue when Magento-style constructor integrity checks fail |
 | `--version` | Print version |
 
-A PHP CLI that can load `<magento-root>/vendor/autoload.php` is required at runtime. Long-lived PHP workers
-use reflection to inspect classes, constructors, constants and methods.
+A PHP CLI that can load `<magento-root>/vendor/autoload.php` and `app/bootstrap.php` is required at runtime.
+Long-lived PHP workers use reflection to inspect classes, constructors, constants and methods.
+
+Unchanged files are not rewritten; changed files are written to a temporary file and renamed, so a running
+shop never loads a half-written class. Like `setup:di:compile`, files already in `generated/code` are kept
+and scanned; use `--prune` (or empty `generated/` first) to drop files left over from removed modules or
+plugins.
 
 ## Comparing with Magento's compiler
 

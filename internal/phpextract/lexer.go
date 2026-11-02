@@ -1,9 +1,10 @@
 package phpextract
 
 import (
-	"os"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/yireo/go-di-compile/internal/fsutil"
 )
 
 // Tier 1 custom state-machine PHP lexer.
@@ -14,8 +15,14 @@ import (
 // next tier.
 
 // LexerExtract is the Go equivalent of Rust `Lexer::extract(path)`.
+// LexerExtractBytes runs the Tier 1 lexer on in-memory source. path is only
+// recorded in the resulting ClassInfo.
+func LexerExtractBytes(path string, src []byte) (*ClassInfo, *LexError) {
+	return newScanner(src).extractClass(path)
+}
+
 func LexerExtract(path string) (*ClassInfo, *LexError) {
-	bytes, err := os.ReadFile(path)
+	bytes, err := fsutil.ReadFile(path)
 	if err != nil {
 		return nil, &LexError{Kind: LexIO, IOErr: err}
 	}
@@ -116,8 +123,9 @@ func (s *scanner) skipDqString() {
 
 func (s *scanner) skipHeredoc() {
 	s.skipWs()
-	nowdoc := s.peek() == '\''
-	if nowdoc {
+	quote := byte(0)
+	if s.peek() == '\'' || s.peek() == '"' {
+		quote = s.peek()
 		s.advance(1)
 	}
 	labelStart := s.pos
@@ -125,12 +133,18 @@ func (s *scanner) skipHeredoc() {
 		s.advance(1)
 	}
 	label := s.src[labelStart:s.pos]
-	if nowdoc && s.peek() == '\'' {
+	if quote != 0 && s.peek() == quote {
 		s.advance(1)
+	}
+	if len(label) == 0 {
+		return
 	}
 	for !s.isEOF() && s.peek() != '\n' {
 		s.advance(1)
 	}
+	// PHP 7.3+ flexible heredoc: the closing label may be indented and may be
+	// followed by any non-identifier character (`;`, `,`, `)`, ...). The
+	// terminator after the label is left for the caller.
 	for {
 		if s.isEOF() {
 			return
@@ -138,23 +152,18 @@ func (s *scanner) skipHeredoc() {
 		if s.peek() == '\n' {
 			s.advance(1)
 		}
-		if len(s.src) >= s.pos+len(label) {
-			candidate := s.src[s.pos : s.pos+len(label)]
-			if string(candidate) == string(label) {
-				after := s.pos + len(label)
-				var next byte
-				if after < len(s.src) {
-					next = s.src[after]
-				}
-				if next == ';' || next == '\n' || next == '\r' || next == 0 {
-					s.advance(len(label))
-					if s.peek() == ';' {
-						s.advance(1)
-					}
-					return
-				}
+		lineStart := s.pos
+		for !s.isEOF() && (s.peek() == ' ' || s.peek() == '\t') {
+			s.advance(1)
+		}
+		if len(s.src) >= s.pos+len(label) && string(s.src[s.pos:s.pos+len(label)]) == string(label) {
+			after := s.pos + len(label)
+			if after >= len(s.src) || !isIdentChar(s.src[after]) {
+				s.advance(len(label))
+				return
 			}
 		}
+		s.pos = lineStart
 		for !s.isEOF() && s.peek() != '\n' {
 			s.advance(1)
 		}

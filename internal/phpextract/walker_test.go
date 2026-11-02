@@ -213,3 +213,61 @@ func TestComparePathsComponentOrder(t *testing.T) {
 		t.Fatal("expected component equality")
 	}
 }
+
+func TestComparePathsComponentWise(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"/a/b", "/a-c", -1}, // component "a" < "a-c", unlike byte order
+		{"/a/b", "/a/b", 0},
+		{"/a//b/", "/a/b", 0},
+		{"/a/./b", "/a/b", 0},
+		{"./a", "a", -1},
+		{"/a", "a", -1},
+		{"/a/..", "/a/b", -1},
+		{"/a/b/c", "/a/b", 1},
+	}
+	for _, c := range cases {
+		if got := ComparePaths(c.a, c.b); got != c.want {
+			t.Errorf("ComparePaths(%q, %q) = %d, want %d", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+func TestWalkMagentoPhpFilesMatchesClassesScanner(t *testing.T) {
+	root := t.TempDir()
+	other := t.TempDir()
+	write := func(base, rel string) {
+		p := filepath.Join(base, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("<?php\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(root, "Model/A.php")
+	write(root, ".hidden/B.php")       // hidden directories are entered
+	write(root, "Model/.C.php")        // dot files are skipped
+	write(root, "Model/D.phtml")       // only .php
+	write(root, "Test/Unit/ETest.php") // left to the exclude callback
+	write(other, "Linked.php")
+	if err := os.Symlink(other, filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	realRoot, _ := filepath.EvalSymlinks(root)
+	realOther, _ := filepath.EvalSymlinks(other)
+	exclude := func(p string) bool { return strings.Contains(p, "/Test/") }
+	got := WalkMagentoPhpFiles([]string{root}, exclude)
+	want := []string{
+		realRoot + "/.hidden/B.php",
+		realRoot + "/Model/A.php",
+		realOther + "/Linked.php",
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v\nwant %v", got, want)
+	}
+}
