@@ -93,6 +93,18 @@ func TestStaticMethodSkipped(t *testing.T) {
 	}
 }
 
+func TestStaticReturnTypePreserved(t *testing.T) {
+	method := phpextract.MethodSignature{
+		Name:       "afterSave",
+		ReturnType: phpextract.StrPtr("static"),
+	}
+	out, ok := renderInterceptedMethod(&method)
+	if !ok {
+		t.Fatal("method should be rendered")
+	}
+	requireContains(t, out, "afterSave() : static")
+}
+
 func TestVoidMethodNoReturn(t *testing.T) {
 	method := phpextract.MethodSignature{
 		Name:       "doSomething",

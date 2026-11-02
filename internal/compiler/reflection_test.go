@@ -75,11 +75,12 @@ func TestNormalizeReflectedTypeHint(t *testing.T) {
 	}
 	cases := []struct{ raw, want, wantProxy string }{
 		{"self", `Vendor\Child`, `Vendor\Child`},
-		{"static", `Vendor\Child`, "static"},
+		{"static", "static", "static"},
 		{"parent", `Vendor\Base`, `Vendor\Base`},
 		{`?\Foo\Bar`, `?Foo\Bar`, `?Foo\Bar`},
 		{`null|string|\Foo|int`, `Foo|int|string|null`, `Foo|int|string|null`},
-		{"static|null", `Vendor\Child|null`, "static|null"},
+		{"static|null", "static|null", "static|null"},
+		{"?static", "?static", "?static"},
 	}
 	for _, c := range cases {
 		if got := normalizeReflectedTypeHint(c.raw, `\Vendor\Child`, classMap); got != c.want {

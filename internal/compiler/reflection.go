@@ -158,7 +158,7 @@ func enrichInterceptorSpecsWithReflection(
 
 		if !missingExpected {
 			// Keep resolver-selected method set/order; normalise signatures
-			// from reflection (self→concrete, static→concrete, union order, defaults).
+			// from reflection (self→concrete, union order, defaults).
 			out := make([]phpextract.MethodSignature, 0, len(spec.PublicMethods))
 			for _, m := range spec.PublicMethods {
 				if r, ok := reflectedByName[m.Name]; ok {
@@ -356,14 +356,13 @@ func reflPrecedenceOf(value string) uint8 {
 	return 0
 }
 
-// reflNormalizeTypeHintWith is the shared body of normalize_reflected_type_hint
-// and its proxy variant; `staticToTarget` selects whether `static` resolves to
-// the concrete target (interceptor) or stays `static` (proxy).
+// reflNormalizeTypeHintWith is the shared body of normalizeReflectedTypeHint
+// and its proxy variant. Like Magento, `self` resolves to the concrete target
+// while `static` is kept as-is.
 func reflNormalizeTypeHintWith(
 	raw string,
 	targetFqcn string,
 	classMap map[string]*phpextract.ClassInfo,
-	staticToTarget bool,
 ) string {
 	normalizedTarget := strings.TrimLeft(targetFqcn, `\`)
 	currentInfo := classMap[normalizedTarget]
@@ -375,7 +374,7 @@ func reflNormalizeTypeHintWith(
 
 	normalizeSingle := func(part string) string {
 		switch {
-		case part == "self" || (staticToTarget && part == "static"):
+		case part == "self":
 			return normalizedTarget
 		case part == "parent":
 			if currentInfo != nil && currentInfo.Extends != nil {
@@ -414,7 +413,10 @@ func normalizeReflectedTypeHint(
 	targetFqcn string,
 	classMap map[string]*phpextract.ClassInfo,
 ) string {
-	return reflNormalizeTypeHintWith(raw, targetFqcn, classMap, true)
+	// Magento parity: `self` resolves to the class name, `static` stays
+	// `static` — a concrete class name is not compatible with a parent
+	// method declared as returning `static`.
+	return reflNormalizeTypeHintWith(raw, targetFqcn, classMap)
 }
 
 func normalizeReflectedTypeHintForProxy(
@@ -424,7 +426,7 @@ func normalizeReflectedTypeHintForProxy(
 ) string {
 	// Keep proxy parity with Magento: `self` resolves to concrete target
 	// class name, while `static` remains `static`.
-	return reflNormalizeTypeHintWith(raw, targetFqcn, classMap, false)
+	return reflNormalizeTypeHintWith(raw, targetFqcn, classMap)
 }
 
 // buildCaseIndex builds a lowercase-key → canonical-case-FQCN index from the class map.
