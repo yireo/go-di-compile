@@ -1,0 +1,82 @@
+[
+  {
+    "name": "magento-2.4.4",
+    "repository_url": "https://mirror.mage-os.org/",
+    "package": "magento/project-community-edition",
+    "version": "2.4.4-p13",
+    "php_image": "php:8.1-cli",
+    "db_image": "mysql:8.0"
+  },
+  {
+    "name": "magento-2.4.5",
+    "repository_url": "https://mirror.mage-os.org/",
+    "package": "magento/project-community-edition",
+    "version": "2.4.5-p14",
+    "php_image": "php:8.1-cli",
+    "db_image": "mariadb:10.4"
+  },
+  {
+    "name": "magento-2.4.6",
+    "repository_url": "https://mirror.mage-os.org/",
+    "package": "magento/project-community-edition",
+    "version": "2.4.6-p15",
+    "php_image": "php:8.2-cli",
+    "db_image": "mysql:8.0"
+  },
+  {
+    "name": "magento-2.4.7",
+    "repository_url": "https://mirror.mage-os.org/",
+    "package": "magento/project-community-edition",
+    "version": "2.4.7-p10",
+    "php_image": "php:8.3-cli",
+    "db_image": "mariadb:10.6"
+  },
+  {
+    "name": "magento-2.4.8",
+    "repository_url": "https://mirror.mage-os.org/",
+    "package": "magento/project-community-edition",
+    "version": "2.4.8-p5",
+    "php_image": "php:8.4-cli",
+    "db_image": "mysql:8.4"
+  },
+  {
+    "name": "magento-2.4.9",
+    "repository_url": "https://mirror.mage-os.org/",
+    "package": "magento/project-community-edition",
+    "version": "2.4.9",
+    "php_image": "php:8.4-cli",
+    "db_image": "mariadb:11.4"
+  },
+  {
+    "name": "mageos-3.0",
+    "repository_url": "https://repo.mage-os.org/",
+    "package": "mage-os/project-community-edition",
+    "version": "3.0.0",
+    "php_image": "php:8.3-cli",
+    "db_image": "mysql:8.4"
+  },
+  {
+    "name": "mageos-3.6",
+    "repository_url": "https://repo.mage-os.org/",
+    "package": "mage-os/project-community-edition",
+    "version": "3.6.0",
+    "php_image": "php:8.4-cli",
+    "db_image": "mariadb:11.4"
+  },
+  {
+    "name": "mageos-4.0-php8.3",
+    "repository_url": "https://repo.mage-os.org/",
+    "package": "mage-os/project-community-edition",
+    "version": "4.0.0",
+    "php_image": "php:8.3-cli",
+    "db_image": "mysql:8.4"
+  },
+  {
+    "name": "mageos-4.0-php8.5",
+    "repository_url": "https://repo.mage-os.org/",
+    "package": "mage-os/project-community-edition",
+    "version": "4.0.0",
+    "php_image": "php:8.5-cli",
+    "db_image": "mariadb:11.4"
+  }
+]

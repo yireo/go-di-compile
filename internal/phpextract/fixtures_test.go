@@ -3,6 +3,7 @@ package phpextract
 // Fixture tests (ported from tests/fixtures.rs).
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -129,6 +130,39 @@ func TestFixtureIntersectionTypeExtractedByFallback(t *testing.T) {
 	ctor := info.Constructor
 	if ctor == nil || len(ctor.Params) != 1 || ctor.Params[0].Name != "collection" {
 		t.Fatalf("ctor %+v", ctor)
+	}
+}
+
+// A fallback class whose parent lives in another file must be loadable
+// through the configured autoloader.
+func TestTier3UsesAutoloaderForParentClass(t *testing.T) {
+	if _, err := exec.LookPath(phpBin()); err != nil {
+		t.Skip("php binary not available")
+	}
+	root := t.TempDir()
+	write := func(rel, src string) string {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	write("src/Base.php", "<?php\nnamespace Foo;\nclass Base { public function __construct(\\Countable $c) {} }\n")
+	child := write("src/Child.php", "<?php\nnamespace Foo;\nclass Child extends Base\n{\n    public function __construct(\n        private readonly \\Countable&\\Iterator $collection,\n    ) {\n        parent::__construct($collection);\n    }\n}\n")
+	autoload := write("vendor/autoload.php", "<?php\nspl_autoload_register(function ($c) { $f = __DIR__ . '/../src/' . substr($c, 4) . '.php'; if (is_file($f)) require $f; });\n")
+
+	SetAutoloadFile(autoload)
+	defer SetAutoloadFile("")
+	result := ExtractFile(child)
+	if result.Status != ExtractOK || result.Info == nil {
+		t.Fatalf("status %v: %s", result.Status, result.Err)
+	}
+	ctor := result.Info.Constructor
+	if result.Info.Fqcn != `Foo\Child` || ctor == nil || len(ctor.Params) != 1 || !ctor.Params[0].IsPromoted {
+		t.Fatalf("got %+v ctor %+v", result.Info, ctor)
 	}
 }
 

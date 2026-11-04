@@ -24,6 +24,14 @@ func phpBin() string {
 	return "php"
 }
 
+var autoloadFile string
+
+// SetAutoloadFile sets the Composer autoloader that Tier 3 loads before it
+// requires a file, so parent classes and interfaces can be resolved.
+func SetAutoloadFile(path string) {
+	autoloadFile = path
+}
+
 // ExtractTier3 extracts class info by running a PHP reflection script.
 func ExtractTier3(path string) ExtractResult {
 	script := buildPhpScript(path)
@@ -94,7 +102,11 @@ if (preg_match('/implements\s+([\s\w\\\\,]+){/', $content, $m)) {
         $implements[] = ltrim(trim($iface), '\\\\');
     }
 }
-// Require the file to use reflection for constructor params
+// Require the file to use reflection for constructor params; the autoloader
+// resolves its parent classes and interfaces.
+if ($autoload !== '' && is_file($autoload)) {
+    require_once $autoload;
+}
 require_once $file;
 $params = [];
 try {
@@ -135,7 +147,8 @@ echo json_encode([
 
 func buildPhpScript(path string) string {
 	pathStr := strings.ReplaceAll(strings.ToValidUTF8(path, "\uFFFD"), "'", "\\'")
-	return phpScriptPrefix + pathStr + phpScriptSuffix
+	autoload := strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(strings.ToValidUTF8(autoloadFile, "\uFFFD"))
+	return phpScriptPrefix + pathStr + "';\n$autoload = '" + autoload + phpScriptSuffix
 }
 
 func runPhp(script string) (string, error) {

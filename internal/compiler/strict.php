@@ -1,6 +1,8 @@
 <?php
-// go-di-compile --strict helper. Loads <magento-root>/vendor/autoload.php, then
-// answers one request per stdin line with one JSON line on stdout:
+// go-di-compile --strict helper. Loads <magento-root>/vendor/autoload.php plus
+// an optional second argument: a folder with this run's generated classes
+// (PSR-0 layout, used when the autoloader cannot find a class), then answers
+// one request per stdin line with one JSON line on stdout:
 //
 //   class<TAB>FQCN<TAB>FILE   load the class like ClassesScanner (require_once
 //                             when not autoloadable) and run Magento's
@@ -25,6 +27,16 @@ if ($root === '' || !is_file($root . '/vendor/autoload.php')) {
     exit(1);
 }
 require $root . '/vendor/autoload.php';
+
+$codeDir = $argv[2] ?? '';
+if ($codeDir !== '' && is_dir($codeDir)) {
+    spl_autoload_register(function (string $class) use ($codeDir): void {
+        $file = $codeDir . '/' . str_replace('\\', '/', ltrim($class, '\\')) . '.php';
+        if (is_file($file)) {
+            require_once $file;
+        }
+    });
+}
 
 $answered = true;
 register_shutdown_function(function () use (&$answered) {

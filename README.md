@@ -42,11 +42,14 @@ By default go-di-compile generates code; it does not check it. A successful run 
 - PHP fatal errors when loading a scanned class (syntax errors, missing parents, unimplemented methods)
 - Magento's `ConstructorIntegrity` validator (wrong `parent::__construct()` calls, missing constructor types)
 - malformed `di.xml` and `extension_attributes.xml`, and XSD violations such as unknown nodes
-- plugin classes, factory and proxy source classes, and preference targets that do not exist or are outside
-  the compiled modules
+- plugin classes, factory and proxy source classes that do not exist
+- preference targets that do not exist or are outside the compiled modules (only when the installed
+  Magento checks this itself, as 2.4.8 and later do)
 - files the lexer cannot parse
 
-These checks use Magento's own PHP code where possible and add about half a second. Even with `--strict`,
+These checks use Magento's own PHP code where possible. Factories, proxies and extension classes are
+generated into a temporary folder first, so the checks also work on an empty `generated/` without writing to
+it. They add a few seconds. Even with `--strict`,
 keep running `bin/magento setup:di:compile` in CI or before deployment.
 
 ## Build
@@ -120,6 +123,25 @@ files, and `comparable_metadata/*_report.txt`.
 ```bash
 make ci   # gofmt check, go vet, go test
 ```
+
+### CI against Magento and Mage-OS
+
+`.github/workflows/magento-di-compile.yml` creates a Magento or Mage-OS project with Composer, enables all
+modules and runs `bin/go-di-compile --strict` on it. The combinations are listed in
+`.github/di-compile-matrix.json`; each entry has these fields:
+
+| Field | Example |
+| --- | --- |
+| `name` | `magento-2.4.8` |
+| `repository_url` | `https://mirror.mage-os.org/`, `https://repo.mage-os.org/` or `https://repo.magento.com/` |
+| `package` | `magento/project-community-edition` or `mage-os/project-community-edition` |
+| `version` | `2.4.8-p5`, `4.0.0` |
+| `php_image` | `php:8.4-cli` (the job runs inside this image; Magento's PHP extensions are added) |
+| `db_image` | `mysql:8.4`, `mariadb:11.4` (started as a service) |
+
+To test one combination without a commit, run the workflow manually and paste a JSON array of entries into
+the `matrix` input. For `repo.magento.com`, add your Marketplace keys as the repository secret
+`MAGENTO_COMPOSER_AUTH`, for example `{"http-basic":{"repo.magento.com":{"username":"...","password":"..."}}}`.
 
 ## License
 

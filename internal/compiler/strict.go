@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"bufio"
+	"bytes"
 	_ "embed"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/yireo/go-di-compile/internal/dixml"
+	"github.com/yireo/go-di-compile/internal/fsutil"
 	"github.com/yireo/go-di-compile/internal/logx"
 	"github.com/yireo/go-di-compile/internal/ojson"
 	"github.com/yireo/go-di-compile/internal/par"
@@ -54,6 +56,23 @@ type strictInputs struct {
 	factories          []resolver.FactorySpec
 	proxies            []resolver.ProxySpec
 	definitions        map[string]struct{}
+	// generatedCodeDir holds the factories, proxies and other classes this run
+	// generates, so ConstructorIntegrity can load them before they are written.
+	generatedCodeDir string
+	// checkPreferences is set when the installed setup code rejects missing
+	// preference targets (Magento 2.4.8+).
+	checkPreferences bool
+}
+
+// magentoChecksPreferences reports whether the installed
+// Compiler\Config\Reader fails on preferences whose target does not exist.
+// Older releases (2.4.7 and before) accept any preference.
+func magentoChecksPreferences(setupPath string) bool {
+	src, err := fsutil.ReadFile(filepath.Join(setupPath, "src/Magento/Setup/Module/Di/Compiler/Config/Reader.php"))
+	if err != nil {
+		return false
+	}
+	return bytes.Contains(src, []byte("but the latter does not exist"))
 }
 
 // runStrictChecks returns every problem found, sorted.
@@ -150,7 +169,11 @@ func runStrictChecks(in strictInputs) []strictIssue {
 	type prefCheck struct{ from, to string }
 	var prefs []prefCheck
 	seenPref := map[string]struct{}{}
-	for _, cfg := range append([]*dixml.DiConfig{in.globalDiConfig}, in.areaConfigs...) {
+	prefConfigs := append([]*dixml.DiConfig{in.globalDiConfig}, in.areaConfigs...)
+	if !in.checkPreferences {
+		prefConfigs = nil
+	}
+	for _, cfg := range prefConfigs {
 		for _, from := range runSortedKeys(cfg.Preferences) {
 			fromN := strings.TrimLeft(from, "\\")
 			if _, known := in.definitions[fromN]; !known {
@@ -202,7 +225,7 @@ func runStrictChecks(in strictInputs) []strictIssue {
 	for i, r := range reqs {
 		lines[i] = r.line
 	}
-	responses := runStrictPhp(in.phpBin, in.magentoRoot, lines)
+	responses := runStrictPhp(in.phpBin, in.magentoRoot, in.generatedCodeDir, lines)
 	for i, r := range reqs {
 		if msg, bad := r.check(responses[i]); bad {
 			issues = append(issues, strictIssue{subject: r.subject, message: msg})
@@ -247,8 +270,8 @@ type strictProc struct {
 	reader *bufio.Reader
 }
 
-func startStrictProc(phpBin, script, magentoRoot string) (*strictProc, error) {
-	cmd := exec.Command(phpBin, "-d", "display_errors=0", "-d", "memory_limit=-1", script, magentoRoot)
+func startStrictProc(phpBin, script, magentoRoot, codeDir string) (*strictProc, error) {
+	cmd := exec.Command(phpBin, "-d", "display_errors=0", "-d", "memory_limit=-1", script, magentoRoot, codeDir)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -288,7 +311,7 @@ func (p *strictProc) stop() {
 // runStrictPhp answers every request line with strict.php, using one process
 // per job. A process that dies (PHP fatal error) is replaced; its current
 // request is retried once on a fresh process before it is reported.
-func runStrictPhp(phpBin, magentoRoot string, lines []string) []*ojson.Value {
+func runStrictPhp(phpBin, magentoRoot, codeDir string, lines []string) []*ojson.Value {
 	out := make([]*ojson.Value, len(lines))
 	if len(lines) == 0 {
 		return out
@@ -335,7 +358,7 @@ func runStrictPhp(phpBin, magentoRoot string, lines []string) []*ojson.Value {
 				ok := false
 				for attempt := 0; attempt < 2 && !ok; attempt++ {
 					if proc == nil {
-						started, startErr := startStrictProc(phpBin, script, magentoRoot)
+						started, startErr := startStrictProc(phpBin, script, magentoRoot, codeDir)
 						if startErr != nil {
 							break
 						}

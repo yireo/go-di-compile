@@ -86,6 +86,7 @@ func Run(a Args) int {
 	}
 
 	magentoRoot := runCanonicalize(a.MagentoRoot)
+	phpextract.SetAutoloadFile(filepath.Join(magentoRoot, "vendor/autoload.php"))
 	generatedRoot := a.Output
 	if generatedRoot == "" {
 		generatedRoot = filepath.Join(magentoRoot, "generated")
@@ -472,12 +473,37 @@ func Run(a Args) int {
 	)
 	logPhaseElapsed("Phase 4", phase4Started)
 
+	codegen.SetCompactReturnTypes(laminasUsesCompactReturnTypes(magentoRoot))
+
 	if a.Strict {
 		strictStarted := time.Now()
+		// Magento generates factories, proxies and extension classes before it
+		// validates constructors. Generate them into a temporary folder so the
+		// checks can load them without touching generated/code yet.
+		strictCodeDir, err := os.MkdirTemp("", "go-di-compile-strict-code-*")
+		if err != nil {
+			strictCodeDir = ""
+		} else {
+			generateCodeFiles(&codeGenInputs{
+				generated:            &generatedFiles{},
+				args:                 a,
+				codeRoot:             strictCodeDir,
+				classMap:             classMap,
+				interceptionClassMap: interceptionClassMap,
+				factories:            factories,
+				proxies:              proxies,
+				searchResults:        searchResults,
+				proxyDeferred:        proxyDeferred,
+				extensionSpecs:       extensionSpecs,
+				total: len(factories) + len(proxies) + len(searchResults) + len(proxyDeferred) +
+					extensionInterfacesToGenerate + extensionClassesToGenerate,
+			})
+		}
+		setupPath := strictSetupPath(comps, magentoRoot)
 		issues := runStrictChecks(strictInputs{
 			phpBin:             a.FallbackPhp,
 			magentoRoot:        magentoRoot,
-			setupPath:          strictSetupPath(comps, magentoRoot),
+			setupPath:          setupPath,
 			classMap:           classMap,
 			extractionIssues:   extractionIssues,
 			diXmlFiles:         allDiXmlFiles,
@@ -488,7 +514,12 @@ func Run(a Args) int {
 			factories:          factories,
 			proxies:            proxies,
 			definitions:        strictDefinitions(interceptionClassMap, interceptors, factories, proxies),
+			generatedCodeDir:   strictCodeDir,
+			checkPreferences:   magentoChecksPreferences(setupPath),
 		})
+		if strictCodeDir != "" {
+			_ = os.RemoveAll(strictCodeDir)
+		}
 		logPhaseElapsed("Strict checks", strictStarted)
 		if code := reportStrictIssues(issues); code != 0 {
 			return code
@@ -528,7 +559,6 @@ func Run(a Args) int {
 	// Phase 6: Generate PHP code files (parallel)
 	// -----------------------------------------------------------------------
 	phase6Started := time.Now()
-	codegen.SetCompactReturnTypes(laminasUsesCompactReturnTypes(magentoRoot))
 	totalToGenerate := len(interceptors) +
 		len(factories) +
 		len(proxies) +
