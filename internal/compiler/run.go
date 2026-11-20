@@ -192,7 +192,8 @@ func Run(a Args) int {
 		prewarmWorkers()
 	}
 
-	classMap, fallbacks, failures, extractionIssues := extractClassMap(phpFiles)
+	composerAutoload := composerAutoloadIndexFromMagentoRoot(magentoRoot)
+	classMap, fallbacks, failures, extractionIssues := extractClassMap(phpFiles, composerAutoload)
 	logx.Infof("Extracted %d classes  (%d fallbacks, %d failures)", len(classMap), fallbacks, failures)
 
 	if code, ok := checkConstructorIntegrity(classMap, a.IgnoreConstructorIntegrity); !ok {
@@ -336,7 +337,6 @@ func Run(a Args) int {
 	// Phase 4: Detection (uses full_di_config = all areas merged)
 	// -----------------------------------------------------------------------
 	phase4Started := time.Now()
-	composerAutoload := composerAutoloadIndexFromMagentoRoot(magentoRoot)
 	proxyTargets := collectProxyTargetsFromDiConfigs(scannerDiConfigs)
 	extraExistingProxyTargets := map[string]struct{}{}
 	if composerAutoload != nil {
@@ -753,9 +753,11 @@ func Run(a Args) int {
 	return 0
 }
 
-// extractClassMap runs Phase 1+2 extraction in parallel. Later files win on
-// duplicate FQCNs (input order), matching rayon's ordered collect.
-func extractClassMap(phpFiles []string) (map[string]*phpextract.ClassInfo, int, int, []strictIssue) {
+// extractClassMap runs Phase 1+2 extraction in parallel. On duplicate FQCNs the
+// file that the composer autoloader would load wins (like PHP at runtime);
+// without a composer match, later files win (input order), matching rayon's
+// ordered collect.
+func extractClassMap(phpFiles []string, composerAutoload *ComposerAutoloadIndex) (map[string]*phpextract.ClassInfo, int, int, []strictIssue) {
 	pb := progressBar(uint64(len(phpFiles)), "Extracting PHP classes")
 
 	var fallbackCount, failureCount atomic.Int64
@@ -797,9 +799,34 @@ func extractClassMap(phpFiles []string) (map[string]*phpextract.ClassInfo, int, 
 
 	classMap := make(map[string]*phpextract.ClassInfo, len(infos))
 	for _, info := range infos {
+		if existing, dup := classMap[info.Fqcn]; dup && isComposerAutoloadedFile(composerAutoload, existing) {
+			continue
+		}
 		classMap[info.Fqcn] = info
 	}
 	return classMap, int(fallbackCount.Load()), int(failureCount.Load()), issues
+}
+
+// isComposerAutoloadedFile reports whether the composer autoloader resolves the
+// class of info to the file that info was extracted from.
+func isComposerAutoloadedFile(composerAutoload *ComposerAutoloadIndex, info *phpextract.ClassInfo) bool {
+	resolved, ok := composerAutoload.resolveClassPath(info.Fqcn)
+	if !ok {
+		return false
+	}
+	return sameFile(resolved, info.Path)
+}
+
+func sameFile(a, b string) bool {
+	aInfo, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bInfo, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(aInfo, bInfo)
 }
 
 // checkConstructorIntegrity logs constructor integrity violations. It returns
