@@ -37,7 +37,7 @@ type dependencyPairs struct {
 // indexes:
 //
 //   - hierarchyRev[K] → type names that access K in type_configs or virtual_types
-//   - prefRev[K]      → type names that have K as a constructor type hint
+//   - prefRev[K]      → type names that have K as a constructor type hint or as an object argument value
 //
 // Used by OPT-DELTA to compute the per-area affected set without running the full
 // resolver 25K × 7 times. Owner lists are in typeNames order.
@@ -161,9 +161,14 @@ func configDependencyKeysForType(
 	}
 
 	// For each hierarchy entry, walk its VT chain and record all entries as dependency keys.
+	// Object values of configured arguments resolve through preferences as well (e.g. the
+	// adminhtml preference CsrfRequestValidator -> BackendValidator used by RequestValidator).
 	for _, ancestor := range classHierarchy {
 		for _, entry := range virtualTypeChain(ancestor, diConfig) {
 			hierarchyKeys[entry] = struct{}{}
+			for _, arg := range diConfig.GetArguments(entry) {
+				collectObjectArgumentKeys(arg, prefKeys)
+			}
 		}
 	}
 
@@ -182,6 +187,19 @@ func configDependencyKeysForType(
 	}
 
 	return hierarchyKeys, prefKeys
+}
+
+func collectObjectArgumentKeys(arg *dixml.Argument, keys map[string]struct{}) {
+	switch arg.Kind {
+	case dixml.ArgObject:
+		if name := normalize(arg.Value); name != "" {
+			keys[name] = struct{}{}
+		}
+	case dixml.ArgArray:
+		for i := range arg.Items {
+			collectObjectArgumentKeys(&arg.Items[i], keys)
+		}
+	}
 }
 
 // ResolveAllArguments resolves constructor arguments for all classes.

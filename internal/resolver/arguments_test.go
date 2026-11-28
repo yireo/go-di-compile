@@ -552,3 +552,40 @@ func TestBuildDependencyReverseIndex(t *testing.T) {
 		t.Fatal("array must not be a preference key")
 	}
 }
+
+func TestBuildDependencyReverseIndexTracksObjectArgumentValues(t *testing.T) {
+	classMap := map[string]*phpextract.ClassInfo{}
+	classMap["Magento\\Framework\\App\\Request\\CompositeValidator"] = argsMakeClassWithConstructor(
+		"Magento\\Framework\\App\\Request\\CompositeValidator",
+		[]phpextract.ConstructorParam{
+			{Name: "validators", TypeHint: argsSp("array"), IsPrimitive: true},
+		},
+	)
+
+	di := dixml.NewDiConfig()
+	di.VirtualTypes["CsrfRequestValidator"] = dixml.VirtualType{
+		Name:     "CsrfRequestValidator",
+		TypeName: "Magento\\Framework\\App\\Request\\CsrfValidator",
+	}
+	di.VirtualTypes["RequestValidator"] = dixml.VirtualType{
+		Name:     "RequestValidator",
+		TypeName: "Magento\\Framework\\App\\Request\\CompositeValidator",
+	}
+	di.TypeConfigs["RequestValidator"] = &dixml.TypeConfig{
+		Arguments: []dixml.Argument{{
+			Kind: dixml.ArgArray,
+			Name: "validators",
+			Items: []dixml.Argument{
+				{Kind: dixml.ArgObject, Name: "csrf_validator", Value: "CsrfRequestValidator"},
+				{Kind: dixml.ArgObject, Name: "http_method_validator", Value: "\\Magento\\Framework\\App\\Request\\HttpMethodValidator"},
+			},
+		}},
+	}
+
+	_, p := BuildDependencyReverseIndex([]string{"RequestValidator"}, classMap, di)
+	for _, key := range []string{"CsrfRequestValidator", "Magento\\Framework\\App\\Request\\HttpMethodValidator"} {
+		if got := p[key]; len(got) != 1 || got[0] != "RequestValidator" {
+			t.Fatalf("pref %s: %v", key, got)
+		}
+	}
+}
