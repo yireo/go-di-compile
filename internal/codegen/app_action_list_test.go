@@ -1,6 +1,8 @@
 package codegen
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -53,5 +55,44 @@ func TestAppActionListSerializationFormat(t *testing.T) {
 	}
 	if !strings.HasSuffix(out, ");\n") {
 		t.Fatalf("bad suffix: %q", out)
+	}
+}
+
+func writeActionFile(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("<?php\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestModuleActionsIncludeFixtureModuleBelowTestDirectory(t *testing.T) {
+	root := t.TempDir()
+	parent := filepath.Join(root, "Yireo_Example")
+	fixture := filepath.Join(parent, "Test", "Fixture", "ExampleTestFixture")
+	writeActionFile(t, filepath.Join(parent, "Controller", "Index", "Index.php"))
+	writeActionFile(t, filepath.Join(fixture, "Controller", "Index", "Index.php"))
+	writeActionFile(t, filepath.Join(parent, "Model", "Config.php"))
+
+	out := GenerateModuleAppActionListPhp([]ActionModule{
+		{Name: "Yireo_Example", Path: parent},
+		{Name: "Yireo_ExampleTestFixture", Path: fixture},
+		{Name: "Yireo_WithoutControllers", Path: filepath.Join(root, "missing")},
+	})
+	metaAssertContains(t, out, "'yireo\\\\example\\\\controller\\\\index\\\\index' => 'Yireo\\\\Example\\\\Controller\\\\Index\\\\Index'")
+	metaAssertContains(t, out, "'yireo\\\\exampletestfixture\\\\controller\\\\index\\\\index' => 'Yireo\\\\ExampleTestFixture\\\\Controller\\\\Index\\\\Index'")
+	metaAssertNotContains(t, out, "model")
+}
+
+func TestModuleActionsAreNamedAfterTheModule(t *testing.T) {
+	root := t.TempDir()
+	module := filepath.Join(root, "module-foo")
+	writeActionFile(t, filepath.Join(module, "Controller", "Adminhtml", "Bar", "Save.php"))
+
+	actions := CollectModuleActions([]ActionModule{{Name: "Vendor_Foo", Path: module}})
+	if got := actions["vendor\\foo\\controller\\adminhtml\\bar\\save"]; got != "Vendor\\Foo\\Controller\\Adminhtml\\Bar\\Save" {
+		t.Fatalf("unexpected actions: %#v", actions)
 	}
 }

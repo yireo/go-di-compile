@@ -165,6 +165,7 @@ func Run(a Args) int {
 		enabledModules = loadModuleOrderFromConfigPhp(magentoRoot)
 		logx.Infof("Found %d PHP files", len(phpFiles))
 	}
+	appActionList := moduleAppActionList(comps)
 
 	// --incremental: skip the whole compile when no input or output changed.
 	runFpEligible := a.Incremental && !a.DryRun && !a.CompareArchive && !a.Validate
@@ -178,6 +179,7 @@ func Run(a Args) int {
 			comps:       comps,
 			phpFiles:    phpFiles,
 			configFiles: collectRunConfigFiles(allDi, extFiles, modulePaths),
+			actionList:  appActionList,
 		})
 		if prev, ok := loadRunFingerprint(generatedRoot); ok &&
 			prev.inputs == runInputsFp &&
@@ -620,6 +622,7 @@ func Run(a Args) int {
 	// write (stale or runtime-generated ones) feed into the metadata too.
 	generatedOnDisk := phpextract.WalkMagentoPhpFiles([]string{codeRoot}, nil)
 	newFp = mixForeignGeneratedFiles(newFp, generatedOnDisk, generated)
+	newFp = mixAppActionList(newFp, appActionList)
 	fpHit := false
 	if b, err := os.ReadFile(fpPath); err == nil {
 		fpHit = bytes.Equal(b, newFp[:])
@@ -670,6 +673,7 @@ func Run(a Args) int {
 			extensionSpecs:       extensionSpecs,
 			resolvedConstValues:  resolvedConstValues,
 			constMap:             constMap,
+			appActionList:        appActionList,
 		}
 		mp.run()
 		_ = os.MkdirAll(fpDir, 0o755)
@@ -1200,6 +1204,7 @@ type metadataPhase struct {
 	extensionSpecs       []codegen.ExtensionSpec
 	resolvedConstValues  map[string]ResolvedConstValue
 	constMap             map[string]string
+	appActionList        string // empty when the component paths are unknown
 
 	// derived state shared (read-only) by the per-area loop
 	metadataBaseDiConfig      *dixml.DiConfig
@@ -1412,9 +1417,27 @@ func (m *metadataPhase) run() {
 	logPhaseElapsed("Phase 7 plugin-list loop", tPluginList)
 
 	// App action list metadata.
-	appActionList := codegen.GenerateAppActionListPhp(m.classMap)
+	appActionList := m.appActionList
+	if appActionList == "" {
+		appActionList = codegen.GenerateAppActionListPhp(m.classMap)
+	}
 	appActionListPath := filepath.Join(m.metadataRoot, "app_action_list.php")
 	_, _ = codegen.WriteIfChanged(appActionListPath, appActionList)
+}
+
+// moduleAppActionList builds app_action_list.php from the Controller
+// directories of the enabled modules, like PHP's AppActionListGenerator.
+// Without component paths it returns "" and the class map is used instead.
+func moduleAppActionList(comps *ComponentPaths) string {
+	if comps == nil {
+		return ""
+	}
+	enabled := comps.EnabledModules()
+	modules := make([]codegen.ActionModule, 0, len(enabled))
+	for _, m := range enabled {
+		modules = append(modules, codegen.ActionModule{Name: m.Name, Path: m.Path})
+	}
+	return codegen.GenerateModuleAppActionListPhp(modules)
 }
 
 // retainInterceptorFilteredArgs drops argument entries for intercepted types

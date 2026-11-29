@@ -62,6 +62,7 @@ type runInputs struct {
 	comps       *ComponentPaths
 	phpFiles    []string
 	configFiles []string // di.xml, extension_attributes.xml, module.xml, ...
+	actionList  string   // app_action_list.php content built from module Controller dirs
 }
 
 func computeRunInputsFp(in runInputs) string {
@@ -121,6 +122,7 @@ func computeRunInputsFp(in runInputs) string {
 	sort.Strings(config)
 	fpStatList(h, config)
 	fpStatList(h, in.phpFiles)
+	fpStr(h, in.actionList)
 	return hex.EncodeToString(h.Sum(nil))
 }
 

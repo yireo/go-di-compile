@@ -293,3 +293,14 @@ func mixForeignGeneratedFiles(fp [8]byte, files []string, generated *generatedFi
 	binary.LittleEndian.PutUint64(out[:], h.Sum64())
 	return out
 }
+
+// mixAppActionList folds the action list into the Phase 7 fingerprint, since
+// controllers in excluded paths are not part of the scanned class map.
+func mixAppActionList(fp [8]byte, appActionList string) [8]byte {
+	h := fnv.New64a()
+	h.Write(fp[:])
+	h.Write([]byte(appActionList))
+	var out [8]byte
+	binary.LittleEndian.PutUint64(out[:], h.Sum64())
+	return out
+}

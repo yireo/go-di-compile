@@ -4,6 +4,8 @@ package codegen
 
 import (
 	"fmt"
+	"io/fs"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -16,6 +18,54 @@ import (
 func GenerateAppActionListPhp(classMap map[string]*phpextract.ClassInfo) string {
 	entries := collectActionEntries(classMap)
 	return SerializeAppActionListPhp(entries)
+}
+
+// ActionModule is an enabled module with its registered directory.
+type ActionModule struct {
+	Name string
+	Path string
+}
+
+// GenerateModuleAppActionListPhp builds `app_action_list.php` the way PHP's
+// AppActionListGenerator does via Module\Dir\Reader::getActionFiles(): every
+// file below `<module>/Controller` of an enabled module is an action, named
+// after the module, not after the scanned classes. So DiCompileCommand's
+// `/Test` exclusions (which drop e.g. a fixture module living below another
+// module's Test directory) do not apply.
+func GenerateModuleAppActionListPhp(modules []ActionModule) string {
+	return SerializeAppActionListPhp(CollectModuleActions(modules))
+}
+
+// CollectModuleActions mirrors Module\Dir\Reader::getActionFiles().
+func CollectModuleActions(modules []ActionModule) map[string]string {
+	out := map[string]string{}
+	for _, module := range modules {
+		actionDir := filepath.Join(module.Path, "Controller")
+		root, err := filepath.EvalSymlinks(actionDir)
+		if err != nil {
+			continue
+		}
+		namespace := strings.ReplaceAll(module.Name, "_", "\\")
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			rel, relErr := filepath.Rel(root, path)
+			if relErr != nil {
+				return nil
+			}
+			actionName := "\\" + strings.ReplaceAll(filepath.ToSlash(rel), "/", "\\")
+			if len(actionName) <= 4 {
+				actionName = ""
+			} else {
+				actionName = actionName[:len(actionName)-4]
+			}
+			action := namespace + "\\Controller" + actionName
+			out[asciiLower(action)] = action
+			return nil
+		})
+	}
+	return out
 }
 
 func collectActionEntries(classMap map[string]*phpextract.ClassInfo) map[string]string {
