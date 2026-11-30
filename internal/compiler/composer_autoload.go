@@ -2,6 +2,8 @@ package compiler
 
 import (
 	"os"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -67,6 +69,8 @@ func composerAutoloadIndexFromMagentoRoot(magentoRoot string) *ComposerAutoloadI
 		}
 	}
 
+	index.Psr4Prefixes = mergeSharedPrefixes(index.Psr4Prefixes, autoloadPsr4DirOrder(magentoRoot))
+
 	// Longest prefix first for deterministic matching.
 	byLenThenName := func(s []ComposerAutoloadPrefix) func(i, j int) bool {
 		return func(i, j int) bool {
@@ -80,6 +84,76 @@ func composerAutoloadIndexFromMagentoRoot(magentoRoot string) *ComposerAutoloadI
 	sort.SliceStable(index.Psr0Prefixes, byLenThenName(index.Psr0Prefixes))
 
 	return index
+}
+
+var (
+	autoloadPsr4LineRe = regexp.MustCompile(`^\s*'((?:[^'\\]|\\.)*)'\s*=>\s*array\((.*)\),?\s*$`)
+	autoloadPsr4DirRe  = regexp.MustCompile(`\$(vendorDir|baseDir)\s*\.\s*'((?:[^'\\]|\\.)*)'`)
+)
+
+// autoloadPsr4DirOrder reads vendor/composer/autoload_psr4.php and returns, per
+// prefix, the rank of each (cleaned) directory. Composer lists the directories
+// of a shared prefix root first, then dependents, then their dependencies, and
+// the PHP class loader takes the first directory with a matching file.
+func autoloadPsr4DirOrder(magentoRoot string) map[string]map[string]int {
+	content, ok := extReadUtf8File(modJoinPath(magentoRoot, "vendor/composer/autoload_psr4.php"))
+	if !ok {
+		return nil
+	}
+
+	unescape := strings.NewReplacer(`\\`, `\`, `\'`, `'`)
+	bases := map[string]string{
+		"vendorDir": modJoinPath(magentoRoot, "vendor"),
+		"baseDir":   magentoRoot,
+	}
+	order := map[string]map[string]int{}
+	for _, line := range strings.Split(string(content), "\n") {
+		m := autoloadPsr4LineRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		prefix := strings.TrimLeft(unescape.Replace(m[1]), `\`)
+		ranks := map[string]int{}
+		for i, dir := range autoloadPsr4DirRe.FindAllStringSubmatch(m[2], -1) {
+			ranks[filepath.Clean(bases[dir[1]]+unescape.Replace(dir[2]))] = i
+		}
+		order[prefix] = ranks
+	}
+
+	return order
+}
+
+// mergeSharedPrefixes merges entries of the same prefix (one per package) into
+// one entry, with the directories in the order of autoload_psr4.php. Without
+// that order, the directories keep the installed.json order.
+func mergeSharedPrefixes(entries []ComposerAutoloadPrefix, order map[string]map[string]int) []ComposerAutoloadPrefix {
+	merged := make([]ComposerAutoloadPrefix, 0, len(entries))
+	positions := map[string]int{}
+	for _, entry := range entries {
+		if pos, ok := positions[entry.Prefix]; ok {
+			merged[pos].Dirs = append(merged[pos].Dirs, entry.Dirs...)
+			continue
+		}
+		positions[entry.Prefix] = len(merged)
+		merged = append(merged, ComposerAutoloadPrefix{Prefix: entry.Prefix, Dirs: append([]string(nil), entry.Dirs...)})
+	}
+
+	for i := range merged {
+		ranks, ok := order[merged[i].Prefix]
+		if !ok || len(merged[i].Dirs) < 2 {
+			continue
+		}
+		rank := func(dir string) int {
+			if r, ok := ranks[filepath.Clean(dir)]; ok {
+				return r
+			}
+			return len(ranks)
+		}
+		dirs := merged[i].Dirs
+		sort.SliceStable(dirs, func(a, b int) bool { return rank(dirs[a]) < rank(dirs[b]) })
+	}
+
+	return merged
 }
 
 func (c *ComposerAutoloadIndex) isLoadable(fqcn string) bool {
