@@ -12,7 +12,11 @@
 //   pref<TAB>FQCN             class_exists() and whether the class comes from
 //                             a PHP extension (preference targets)
 //   xml<TAB>FILE<TAB>SCHEMA   load the XML file and validate it against the
-//                             schema URN (empty: well-formedness only)
+//                             schema URN (empty: well-formedness only). With
+//                             MERGED=1 as a fourth field, duplicate keys of
+//                             unique identity-constraints are only warnings:
+//                             Magento merges such files by id attribute and
+//                             validates the merged result, never the file
 //
 // A PHP fatal error kills the process; the shutdown handler still reports it
 // so the caller can attribute it to the current request and respawn.
@@ -53,6 +57,11 @@ function respond(array $data): void
     global $answered;
     echo json_encode($data, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), "\n";
     $answered = true;
+}
+
+function is_duplicate_key_error(string $error): bool
+{
+    return str_contains($error, 'Duplicate key-sequence') && str_contains($error, 'identity-constraint');
 }
 
 function xml_errors(): string
@@ -133,14 +142,19 @@ while (($line = fgets(STDIN)) !== false) {
                     respond(['error' => 'Malformed XML: ' . xml_errors()]);
                     break;
                 }
+                $warnings = [];
                 if ($schema !== '') {
-                    $errors = \Magento\Framework\Config\Dom::validateDomDocument($dom, $schema);
+                    $errors = array_map('strval', \Magento\Framework\Config\Dom::validateDomDocument($dom, $schema));
+                    if (($parts[3] ?? '') === '1') {
+                        $warnings = array_values(array_filter($errors, 'is_duplicate_key_error'));
+                        $errors = array_values(array_diff($errors, $warnings));
+                    }
                     if ($errors) {
-                        respond(['error' => 'XSD validation failed: ' . implode('; ', array_map('strval', $errors))]);
+                        respond(['error' => 'XSD validation failed: ' . implode('; ', $errors)]);
                         break;
                     }
                 }
-                respond(['ok' => true]);
+                respond($warnings ? ['ok' => true, 'warnings' => $warnings] : ['ok' => true]);
                 break;
             default:
                 respond(['error' => 'unknown request']);

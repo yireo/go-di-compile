@@ -2,7 +2,9 @@ package compiler
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/yireo/go-di-compile/internal/dixml"
@@ -49,5 +51,66 @@ func TestStrictSkipsPreferencesWhenMagentoDoesNot(t *testing.T) {
 	in.checkPreferences = true
 	if issues := runStrictChecks(in); len(issues) != 1 || issues[0].subject != `Vendor\Module\Model\Foo` {
 		t.Fatalf("expected one preference issue, got %v", issues)
+	}
+}
+
+func TestStrictOnlyWarnsAboutDuplicateKeysInDiXml(t *testing.T) {
+	php, err := exec.LookPath("php")
+	if err != nil {
+		t.Skip("php not available")
+	}
+	root := t.TempDir()
+	autoload := `<?php
+namespace Magento\Framework\Config;
+class Dom
+{
+    public static function validateDomDocument(\DOMDocument $dom, $schema)
+    {
+        $errors = ["Element 'type': Duplicate key-sequence ['Foo'] in unique identity-constraint 'uniqueType'.\nLine: 3\n"];
+        if ($dom->documentElement->getAttribute('broken') === '1') {
+            $errors[] = "Element 'unknown': This element is not expected.\nLine: 4\n";
+        }
+        return $errors;
+    }
+}
+`
+	if err := os.MkdirAll(filepath.Join(root, "vendor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "vendor/autoload.php"), []byte(autoload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeXml := func(name, content string) string {
+		file := filepath.Join(root, name)
+		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	duplicate := writeXml("di.xml", `<config/>`)
+	broken := writeXml("broken-di.xml", `<config broken="1"/>`)
+	extensionAttributes := writeXml("extension_attributes.xml", `<config/>`)
+
+	in := strictInputs{
+		phpBin:             php,
+		magentoRoot:        root,
+		globalDiConfig:     dixml.NewDiConfig(),
+		fullDiConfig:       dixml.NewDiConfig(),
+		diXmlFiles:         []string{duplicate, broken},
+		extensionAttrFiles: []string{extensionAttributes},
+	}
+	issues := runStrictChecks(in)
+	subjects := map[string]string{}
+	for _, issue := range issues {
+		subjects[issue.subject] = issue.message
+	}
+	if _, ok := subjects[duplicate]; ok {
+		t.Errorf("duplicate keys in di.xml must only be a warning, got %v", issues)
+	}
+	if msg, ok := subjects[broken]; !ok || !strings.Contains(msg, "not expected") || strings.Contains(msg, "Duplicate") {
+		t.Errorf("other XSD errors in di.xml must stay issues without the duplicate key, got %v", issues)
+	}
+	if msg, ok := subjects[extensionAttributes]; !ok || !strings.Contains(msg, "Duplicate key-sequence") {
+		t.Errorf("duplicate keys outside di.xml must stay issues, got %v", issues)
 	}
 }

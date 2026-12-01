@@ -93,8 +93,24 @@ func runStrictChecks(in strictInputs) []strictIssue {
 	}
 
 	// XML: well-formedness and schema.
+	// di.xml files are merged by id attribute before Magento validates them,
+	// so duplicate keys within one file are only reported as warnings.
+	mergedXmlOf := func(file string) func(resp *ojson.Value) (string, bool) {
+		return func(resp *ojson.Value) (string, bool) {
+			warnings := resp.Get("warnings")
+			if warnings == nil || warnings.Kind != ojson.Array {
+				return errorOf(resp)
+			}
+			for _, w := range warnings.Arr {
+				if msg, ok := w.AsString(); ok {
+					logx.Warnf("%s: %s", file, strings.TrimSpace(msg))
+				}
+			}
+			return errorOf(resp)
+		}
+	}
 	for _, f := range in.diXmlFiles {
-		reqs = append(reqs, request{"xml\t" + f + "\t" + diXsdUrn, f, errorOf})
+		reqs = append(reqs, request{"xml\t" + f + "\t" + diXsdUrn + "\t1", f, mergedXmlOf(f)})
 	}
 	for _, f := range in.extensionAttrFiles {
 		reqs = append(reqs, request{"xml\t" + f + "\t" + extensionAttributesXsdUrn, f, errorOf})
