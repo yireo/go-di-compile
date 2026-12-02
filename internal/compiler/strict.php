@@ -16,7 +16,9 @@
 //                             MERGED=1 as a fourth field, duplicate keys of
 //                             unique identity-constraints are only warnings:
 //                             Magento merges such files by id attribute and
-//                             validates the merged result, never the file
+//                             validates the merged result, never the file.
+//                             An optional fifth field names an identity
+//                             constraint whose violations are ignored.
 //
 // A PHP fatal error kills the process; the shutdown handler still reports it
 // so the caller can attribute it to the current request and respawn.
@@ -145,6 +147,11 @@ while (($line = fgets(STDIN)) !== false) {
                 $warnings = [];
                 if ($schema !== '') {
                     $errors = array_map('strval', \Magento\Framework\Config\Dom::validateDomDocument($dom, $schema));
+                    $ignored = $parts[4] ?? '';
+                    if ($ignored !== '') {
+                        $errors = array_values(array_filter($errors, static fn ($error): bool =>
+                            !str_contains($error, "identity-constraint '" . $ignored . "'")));
+                    }
                     if (($parts[3] ?? '') === '1') {
                         $warnings = array_values(array_filter($errors, 'is_duplicate_key_error'));
                         $errors = array_values(array_diff($errors, $warnings));

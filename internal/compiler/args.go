@@ -38,4 +38,6 @@ type Args struct {
 	Prune bool
 	// Fail on problems that setup:di:compile would reject instead of warning
 	Strict bool
+	// With Strict, accept di.xml files that declare the same <type> twice
+	AllowDuplicateTypes bool
 }

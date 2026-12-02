@@ -85,6 +85,7 @@ Output goes to `<magento-root>/generated/code` and `<magento-root>/generated/met
 | `--fallback-php BIN` | PHP executable for reflection workers and fallback parsing (default `php`) |
 | `--incremental` | Skip the whole compile when no input or generated file changed since the last run |
 | `--strict` | Fail on problems that `setup:di:compile` would reject (see above) |
+| `--allow-duplicate-types` | With `--strict`, accept `di.xml` files that declare the same `<type>` twice (XSD `uniqueType` constraint); defaults to the environment variable `GO_DI_COMPILE_ALLOW_DUPLICATE_TYPES` |
 | `--prune` | Delete files under `generated/code` that this run did not generate |
 | `--legacy-discovery` | Find modules by scanning for `registration.php` instead of asking Magento |
 | `--dry-run` | Do not write output files |
