@@ -73,6 +73,7 @@ func computeRunInputsFp(in runInputs) string {
 	fpBool(h, in.args.LegacyDiscovery)
 	fpBool(h, in.args.IgnoreConstructorIntegrity)
 	fpBool(h, in.args.Strict)
+	fpBool(h, in.args.AllowDuplicateTypes)
 	fpBool(h, in.args.Prune)
 
 	// The binary itself: a rebuilt tool may generate different output.

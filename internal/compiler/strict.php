@@ -12,7 +12,9 @@
 //   pref<TAB>FQCN             class_exists() and whether the class comes from
 //                             a PHP extension (preference targets)
 //   xml<TAB>FILE<TAB>SCHEMA   load the XML file and validate it against the
-//                             schema URN (empty: well-formedness only)
+//                             schema URN (empty: well-formedness only); an
+//                             optional fourth field names an identity
+//                             constraint whose violations are ignored
 //
 // A PHP fatal error kills the process; the shutdown handler still reports it
 // so the caller can attribute it to the current request and respawn.
@@ -135,6 +137,11 @@ while (($line = fgets(STDIN)) !== false) {
                 }
                 if ($schema !== '') {
                     $errors = \Magento\Framework\Config\Dom::validateDomDocument($dom, $schema);
+                    $ignored = $parts[3] ?? '';
+                    if ($ignored !== '') {
+                        $errors = array_values(array_filter($errors, static fn ($error): bool =>
+                            !str_contains((string)$error, "identity-constraint '" . $ignored . "'")));
+                    }
                     if ($errors) {
                         respond(['error' => 'XSD validation failed: ' . implode('; ', array_map('strval', $errors))]);
                         break;

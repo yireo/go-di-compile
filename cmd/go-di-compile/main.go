@@ -7,6 +7,7 @@ import (
 	"os"
 	"runtime/debug"
 	"runtime/pprof"
+	"strconv"
 
 	"github.com/yireo/go-di-compile/internal/compiler"
 )
@@ -40,6 +41,7 @@ func main() {
 	fs.BoolVar(&a.LegacyDiscovery, "legacy-discovery", false, "Find modules by scanning for registration.php instead of asking Magento's ComponentRegistrar")
 	fs.BoolVar(&a.Prune, "prune", false, "Delete files under generated/code that this run did not generate")
 	fs.BoolVar(&a.Strict, "strict", false, "Fail on problems that bin/magento setup:di:compile would reject, instead of warning")
+	fs.BoolVar(&a.AllowDuplicateTypes, "allow-duplicate-types", envBool("GO_DI_COMPILE_ALLOW_DUPLICATE_TYPES"), "With --strict, accept di.xml files that declare the same <type> twice (default from GO_DI_COMPILE_ALLOW_DUPLICATE_TYPES)")
 	cpuProfile := fs.String("cpuprofile", "", "Write a Go CPU profile to this file")
 	showVersion := fs.Bool("version", false, "Print version and exit")
 	fs.BoolVar(showVersion, "V", false, "Shorthand for --version")
@@ -90,4 +92,9 @@ func main() {
 	// os.Exit skips deferred calls, so the profile is flushed explicitly.
 	stopProfile()
 	os.Exit(code)
+}
+
+func envBool(name string) bool {
+	v, err := strconv.ParseBool(os.Getenv(name))
+	return err == nil && v
 }

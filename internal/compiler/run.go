@@ -503,21 +503,22 @@ func Run(a Args) int {
 		}
 		setupPath := strictSetupPath(comps, magentoRoot)
 		issues := runStrictChecks(strictInputs{
-			phpBin:             a.FallbackPhp,
-			magentoRoot:        magentoRoot,
-			setupPath:          setupPath,
-			classMap:           classMap,
-			extractionIssues:   extractionIssues,
-			diXmlFiles:         allDiXmlFiles,
-			extensionAttrFiles: extensionAttrFiles,
-			globalDiConfig:     diConfig,
-			areaConfigs:        extraConfigs,
-			fullDiConfig:       fullDiConfig,
-			factories:          factories,
-			proxies:            proxies,
-			definitions:        strictDefinitions(interceptionClassMap, interceptors, factories, proxies),
-			generatedCodeDir:   strictCodeDir,
-			checkPreferences:   magentoChecksPreferences(setupPath),
+			phpBin:              a.FallbackPhp,
+			magentoRoot:         magentoRoot,
+			setupPath:           setupPath,
+			classMap:            classMap,
+			extractionIssues:    extractionIssues,
+			diXmlFiles:          allDiXmlFiles,
+			extensionAttrFiles:  extensionAttrFiles,
+			globalDiConfig:      diConfig,
+			areaConfigs:         extraConfigs,
+			fullDiConfig:        fullDiConfig,
+			factories:           factories,
+			proxies:             proxies,
+			definitions:         strictDefinitions(interceptionClassMap, interceptors, factories, proxies),
+			generatedCodeDir:    strictCodeDir,
+			checkPreferences:    magentoChecksPreferences(setupPath),
+			allowDuplicateTypes: a.AllowDuplicateTypes,
 		})
 		if strictCodeDir != "" {
 			_ = os.RemoveAll(strictCodeDir)

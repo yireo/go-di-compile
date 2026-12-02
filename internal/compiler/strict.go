@@ -62,6 +62,8 @@ type strictInputs struct {
 	// checkPreferences is set when the installed setup code rejects missing
 	// preference targets (Magento 2.4.8+).
 	checkPreferences bool
+	// allowDuplicateTypes ignores the XSD uniqueType constraint in di.xml files.
+	allowDuplicateTypes bool
 }
 
 // magentoChecksPreferences reports whether the installed
@@ -93,8 +95,12 @@ func runStrictChecks(in strictInputs) []strictIssue {
 	}
 
 	// XML: well-formedness and schema.
+	diXmlSuffix := ""
+	if in.allowDuplicateTypes {
+		diXmlSuffix = "\tuniqueType"
+	}
 	for _, f := range in.diXmlFiles {
-		reqs = append(reqs, request{"xml\t" + f + "\t" + diXsdUrn, f, errorOf})
+		reqs = append(reqs, request{"xml\t" + f + "\t" + diXsdUrn + diXmlSuffix, f, errorOf})
 	}
 	for _, f := range in.extensionAttrFiles {
 		reqs = append(reqs, request{"xml\t" + f + "\t" + extensionAttributesXsdUrn, f, errorOf})
