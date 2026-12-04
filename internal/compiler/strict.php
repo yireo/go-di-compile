@@ -13,12 +13,21 @@
 //                             a PHP extension (preference targets)
 //   xml<TAB>FILE<TAB>SCHEMA   load the XML file and validate it against the
 //                             schema URN (empty: well-formedness only). With
-//                             MERGED=1 as a fourth field, duplicate keys of
-//                             unique identity-constraints are only warnings:
-//                             Magento merges such files by id attribute and
-//                             validates the merged result, never the file.
-//                             An optional fifth field names an identity
-//                             constraint whose violations are ignored.
+//                             MERGED=1 as a fourth field, schema errors are
+//                             only warnings: Magento merges such files (di.xml)
+//                             and validates the merged result, never the file;
+//                             see xmlmerge. An optional fifth field names an
+//                             identity constraint whose violations are ignored.
+//   xmlmerge<TAB>SCHEMA<TAB>IGNORED<TAB>FILE...
+//                             merge the di.xml files of one scope in the given
+//                             order like Magento's ObjectManager config reader
+//                             and validate the result against the schema URN.
+//                             IGNORED names an identity constraint whose
+//                             violations are ignored (may be empty). On failure
+//                             "file" names the file after which the merged
+//                             document became invalid, as Magento reports it.
+//                             Files that cannot be loaded are skipped: the xml
+//                             request reports them.
 //
 // A PHP fatal error kills the process; the shutdown handler still reports it
 // so the caller can attribute it to the current request and respawn.
@@ -61,11 +70,6 @@ function respond(array $data): void
     $answered = true;
 }
 
-function is_duplicate_key_error(string $error): bool
-{
-    return str_contains($error, 'Duplicate key-sequence') && str_contains($error, 'identity-constraint');
-}
-
 function xml_errors(): string
 {
     $out = [];
@@ -74,6 +78,62 @@ function xml_errors(): string
     }
     libxml_clear_errors();
     return implode('; ', $out);
+}
+
+/**
+ * Merges di.xml contents like Magento\Framework\ObjectManager\Config\Reader\Dom
+ * (same merger, id attributes and type attribute) and validates the result.
+ * With $stopAtFirstError, validates after every file and returns the file
+ * after which the document became invalid, like Config\Reader\Filesystem.
+ *
+ * @param array<string, string> $contents file => XML, in merge order
+ * @return array{0: string[], 1: string} errors, culprit file
+ */
+function merged_di_errors(array $contents, string $schema, string $ignored, bool $stopAtFirstError): array
+{
+    $state = new class implements \Magento\Framework\Config\ValidationStateInterface {
+        public function isValidationRequired()
+        {
+            return true;
+        }
+    };
+    $reader = new \ReflectionClass(\Magento\Framework\ObjectManager\Config\Reader\Dom::class);
+    $idAttributes = $reader->getDefaultProperties()['_idAttributes'] ?? [];
+    $typeAttribute = $reader->hasConstant('TYPE_ATTRIBUTE') ? (string)$reader->getConstant('TYPE_ATTRIBUTE') : 'xsi:type';
+
+    $validate = static function (\Magento\Framework\Config\Dom $merger) use ($schema, $ignored): array {
+        $errors = [];
+        $merger->validate($schema, $errors);
+        $errors = array_map('strval', $errors);
+        if ($ignored !== '') {
+            $errors = array_values(array_filter($errors, static fn (string $error): bool =>
+                !str_contains($error, "identity-constraint '" . $ignored . "'")));
+        }
+        return $errors;
+    };
+
+    $merger = null;
+    foreach ($contents as $file => $content) {
+        try {
+            if ($merger === null) {
+                $merger = new \Magento\Framework\Config\Dom($content, $state, $idAttributes, $typeAttribute, null);
+            } else {
+                $merger->merge($content);
+            }
+        } catch (\Throwable $e) {
+            continue;
+        }
+        if ($stopAtFirstError) {
+            $errors = $validate($merger);
+            if ($errors !== []) {
+                return [$errors, (string)$file];
+            }
+        }
+    }
+    if ($merger === null || $stopAtFirstError) {
+        return [[], ''];
+    }
+    return [$validate($merger), ''];
 }
 
 $integrity = null;
@@ -153,8 +213,8 @@ while (($line = fgets(STDIN)) !== false) {
                             !str_contains($error, "identity-constraint '" . $ignored . "'")));
                     }
                     if (($parts[3] ?? '') === '1') {
-                        $warnings = array_values(array_filter($errors, 'is_duplicate_key_error'));
-                        $errors = array_values(array_diff($errors, $warnings));
+                        $warnings = $errors;
+                        $errors = [];
                     }
                     if ($errors) {
                         respond(['error' => 'XSD validation failed: ' . implode('; ', $errors)]);
@@ -162,6 +222,27 @@ while (($line = fgets(STDIN)) !== false) {
                     }
                 }
                 respond($warnings ? ['ok' => true, 'warnings' => $warnings] : ['ok' => true]);
+                break;
+            case 'xmlmerge':
+                $schema = $parts[1] ?? '';
+                $ignored = $parts[2] ?? '';
+                $contents = [];
+                foreach (array_slice($parts, 3) as $file) {
+                    $content = @file_get_contents($file);
+                    if ($content !== false) {
+                        $contents[$file] = $content;
+                    }
+                }
+                [$errors] = merged_di_errors($contents, $schema, $ignored, false);
+                if ($errors === []) {
+                    respond(['ok' => true]);
+                    break;
+                }
+                [, $culprit] = merged_di_errors($contents, $schema, $ignored, true);
+                if ($culprit === '') {
+                    $culprit = (string)array_key_last($contents);
+                }
+                respond(['error' => 'XSD validation failed: ' . implode('; ', $errors), 'file' => $culprit]);
                 break;
             default:
                 respond(['error' => 'unknown request']);

@@ -85,6 +85,8 @@ func runStrictChecks(in strictInputs) []strictIssue {
 		line    string
 		subject string
 		check   func(resp *ojson.Value) (string, bool) // message, isIssue
+		// subjectOf, when set, may name a more precise subject from the response.
+		subjectOf func(resp *ojson.Value) string
 	}
 	var reqs []request
 	errorOf := func(resp *ojson.Value) (string, bool) {
@@ -95,8 +97,10 @@ func runStrictChecks(in strictInputs) []strictIssue {
 	}
 
 	// XML: well-formedness and schema.
-	// di.xml files are merged by id attribute before Magento validates them,
-	// so duplicate keys within one file are only reported as warnings.
+	// Magento never validates a single di.xml file: it merges the files of a
+	// scope by id attribute and validates the merged document. So schema
+	// errors of one di.xml file are only warnings, and the merged document of
+	// each scope decides, as in Config\Reader\Filesystem.
 	mergedXmlOf := func(file string) func(resp *ojson.Value) (string, bool) {
 		return func(resp *ojson.Value) (string, bool) {
 			warnings := resp.Get("warnings")
@@ -111,15 +115,37 @@ func runStrictChecks(in strictInputs) []strictIssue {
 			return errorOf(resp)
 		}
 	}
-	diXmlSuffix := "\t1"
+	ignoredConstraint := ""
 	if in.allowDuplicateTypes {
-		diXmlSuffix += "\tuniqueType"
+		ignoredConstraint = "uniqueType"
+	}
+	diXmlSuffix := "\t1"
+	if ignoredConstraint != "" {
+		diXmlSuffix += "\t" + ignoredConstraint
 	}
 	for _, f := range in.diXmlFiles {
-		reqs = append(reqs, request{"xml\t" + f + "\t" + diXsdUrn + diXmlSuffix, f, mergedXmlOf(f)})
+		reqs = append(reqs, request{line: "xml\t" + f + "\t" + diXsdUrn + diXmlSuffix, subject: f, check: mergedXmlOf(f)})
+	}
+	for _, scope := range diXmlScopes(in.magentoRoot, in.diXmlFiles) {
+		scope := scope
+		reqs = append(reqs, request{
+			line:    "xmlmerge\t" + diXsdUrn + "\t" + ignoredConstraint + "\t" + strings.Join(scope.files, "\t"),
+			subject: scope.files[len(scope.files)-1],
+			check: func(resp *ojson.Value) (string, bool) {
+				msg, bad := errorOf(resp)
+				if !bad {
+					return "", false
+				}
+				return fmt.Sprintf("merged di.xml of scope %q: %s", scope.name, msg), true
+			},
+			subjectOf: func(resp *ojson.Value) string {
+				file, _ := resp.Get("file").AsString()
+				return file
+			},
+		})
 	}
 	for _, f := range in.extensionAttrFiles {
-		reqs = append(reqs, request{"xml\t" + f + "\t" + extensionAttributesXsdUrn, f, errorOf})
+		reqs = append(reqs, request{line: "xml\t" + f + "\t" + extensionAttributesXsdUrn, subject: f, check: errorOf})
 	}
 
 	// Classes: load every scanned class like ClassesScanner and run
@@ -144,7 +170,7 @@ func runStrictChecks(in strictInputs) []strictIssue {
 		if in.setupPath != "" && strings.HasPrefix(info.Path, setupPrefix) {
 			validate = "0"
 		}
-		reqs = append(reqs, request{"class\t" + fqcn + "\t" + info.Path + "\t" + validate, fqcn, errorOf})
+		reqs = append(reqs, request{line: "class\t" + fqcn + "\t" + info.Path + "\t" + validate, subject: fqcn, check: errorOf})
 	}
 
 	// Referenced classes that must exist.
@@ -175,7 +201,7 @@ func runStrictChecks(in strictInputs) []strictIssue {
 	}
 	for _, class := range sortedKeysOf(exists) {
 		why := exists[class]
-		reqs = append(reqs, request{"exists\t" + class, class, func(resp *ojson.Value) (string, bool) {
+		reqs = append(reqs, request{line: "exists\t" + class, subject: class, check: func(resp *ojson.Value) (string, bool) {
 			if msg, ok := errorOf(resp); ok {
 				return msg, true
 			}
@@ -229,7 +255,7 @@ func runStrictChecks(in strictInputs) []strictIssue {
 	}
 	for _, pc := range prefs {
 		pc := pc
-		reqs = append(reqs, request{"pref\t" + pc.to, pc.from, func(resp *ojson.Value) (string, bool) {
+		reqs = append(reqs, request{line: "pref\t" + pc.to, subject: pc.from, check: func(resp *ojson.Value) (string, bool) {
 			if msg, ok := errorOf(resp); ok {
 				return msg, true
 			}
@@ -250,7 +276,13 @@ func runStrictChecks(in strictInputs) []strictIssue {
 	responses := runStrictPhp(in.phpBin, in.magentoRoot, in.generatedCodeDir, lines)
 	for i, r := range reqs {
 		if msg, bad := r.check(responses[i]); bad {
-			issues = append(issues, strictIssue{subject: r.subject, message: msg})
+			subject := r.subject
+			if r.subjectOf != nil {
+				if s := r.subjectOf(responses[i]); s != "" {
+					subject = s
+				}
+			}
+			issues = append(issues, strictIssue{subject: subject, message: msg})
 		}
 	}
 	sort.SliceStable(issues, func(i, j int) bool {
@@ -260,6 +292,46 @@ func runStrictChecks(in strictInputs) []strictIssue {
 		return issues[i].message < issues[j].message
 	})
 	return issues
+}
+
+type diXmlScope struct {
+	name  string
+	files []string
+}
+
+// diXmlScopes groups di.xml files the way Magento reads and validates them:
+// app/etc/di.xml (primary), the modules' etc/di.xml (global) and each area's
+// etc/<area>/di.xml, keeping the given merge order within each scope. Files in
+// any other place are validated on their own.
+func diXmlScopes(magentoRoot string, files []string) []diXmlScope {
+	primary := filepath.Join(magentoRoot, "app/etc/di.xml")
+	var scopes []diXmlScope
+	index := map[string]int{}
+	add := func(name, file string) {
+		i, ok := index[name]
+		if !ok {
+			i = len(scopes)
+			index[name] = i
+			scopes = append(scopes, diXmlScope{name: name})
+		}
+		scopes[i].files = append(scopes[i].files, file)
+	}
+	for _, file := range files {
+		dir := filepath.Dir(file)
+		switch {
+		case filepath.Clean(file) == filepath.Clean(primary):
+			add("primary", file)
+		case filepath.Base(file) != "di.xml":
+			add(file, file)
+		case filepath.Base(dir) == "etc":
+			add("global", file)
+		case filepath.Base(filepath.Dir(dir)) == "etc":
+			add(filepath.Base(dir), file)
+		default:
+			add(file, file)
+		}
+	}
+	return scopes
 }
 
 // strictResolvePreference follows a preference chain through an area config

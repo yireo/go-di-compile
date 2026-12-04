@@ -41,7 +41,11 @@ By default go-di-compile generates code; it does not check it. A successful run 
 
 - PHP fatal errors when loading a scanned class (syntax errors, missing parents, unimplemented methods)
 - Magento's `ConstructorIntegrity` validator (wrong `parent::__construct()` calls, missing constructor types)
-- malformed `di.xml` and `extension_attributes.xml`, and XSD violations such as unknown nodes
+- malformed `di.xml` and `extension_attributes.xml`, and XSD violations such as unknown nodes. Like Magento,
+  `di.xml` files are validated after merging the files of each scope (`app/etc/di.xml`, the global
+  `etc/di.xml` files and each area's `etc/<area>/di.xml` files), and a failure names the file after which
+  the merged document became invalid. Schema errors of a single `di.xml` file that merging resolves, such as
+  an `<argument>` without `xsi:type` that extends an argument declared in another module, are only warnings
 - plugin classes, factory and proxy source classes that do not exist
 - preference targets that do not exist or are outside the compiled modules (only when the installed
   Magento checks this itself, as 2.4.8 and later do)
