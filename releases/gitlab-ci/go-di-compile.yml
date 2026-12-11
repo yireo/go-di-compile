@@ -1,0 +1,38 @@
+# GitLab CI template for go-di-compile.
+#
+#   include:
+#     - remote: https://raw.githubusercontent.com/yireo/go-di-compile/v1/releases/gitlab-ci/go-di-compile.yml
+#
+#   di-compile:
+#     extends: .go-di-compile
+#     image: php:8.3-cli          # any image with PHP, curl and tar that can boot your Magento install
+#     variables:
+#       GO_DI_COMPILE_ARGS: "--strict"
+#     before_script:
+#       - composer install --no-interaction
+#
+# `.go-di-compile` installs and runs the binary in `script`, so `before_script` stays free for your setup.
+# To only install the binary inside your own script, use `!reference [.go-di-compile-install, script]`
+# (see releases/examples/gitlab-ci.yml).
+
+variables:
+  GO_DI_COMPILE_VERSION: "latest"
+  GO_DI_COMPILE_INSTALL_URL: "https://raw.githubusercontent.com/yireo/go-di-compile/main/releases/install.sh"
+  GO_DI_COMPILE_MAGENTO_ROOT: "."
+  GO_DI_COMPILE_ARGS: ""
+
+.go-di-compile-install:
+  script:
+    - export INSTALL_DIR="${CI_PROJECT_DIR}/.go-di-compile/bin" PATH="${CI_PROJECT_DIR}/.go-di-compile/bin:${PATH}"
+    - curl -fsSL "$GO_DI_COMPILE_INSTALL_URL" | VERSION="$GO_DI_COMPILE_VERSION" sh
+    - go-di-compile --version
+
+.go-di-compile:
+  script:
+    - !reference [.go-di-compile-install, script]
+    - go-di-compile --magento-root "$GO_DI_COMPILE_MAGENTO_ROOT" $GO_DI_COMPILE_ARGS
+  artifacts:
+    when: on_success
+    expire_in: 1 day
+    paths:
+      - ${GO_DI_COMPILE_MAGENTO_ROOT}/generated/

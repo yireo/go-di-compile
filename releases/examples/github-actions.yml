@@ -1,0 +1,34 @@
+# Copy to .github/workflows/di-compile.yml in your Magento project.
+name: DI compile
+
+on: [push, pull_request]
+
+jobs:
+  # Option 1: the go-di-compile GitHub Action
+  di-compile-action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+      - run: composer install --no-interaction --no-progress
+      - uses: yireo/go-di-compile@v1
+        with:
+          args: --strict
+
+  # Option 2: plain shell, no action needed
+  di-compile-curl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+      - run: composer install --no-interaction --no-progress
+      - name: Install go-di-compile
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/yireo/go-di-compile/main/releases/install.sh \
+            | VERSION=latest INSTALL_DIR="$RUNNER_TEMP/bin" sh
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: go-di-compile --strict

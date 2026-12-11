@@ -1,0 +1,29 @@
+# Copy into the .gitlab-ci.yml of your Magento project.
+
+# Option 1: the go-di-compile CI template
+include:
+  - remote: https://raw.githubusercontent.com/yireo/go-di-compile/v1/releases/gitlab-ci/go-di-compile.yml
+
+di-compile:
+  extends: .go-di-compile
+  image: composer:2   # any image with PHP, curl and tar that can boot your Magento install
+  variables:
+    GO_DI_COMPILE_ARGS: "--strict"
+  before_script:
+    - composer install --no-interaction --no-progress
+
+# Option 1b: only install the binary from the template, run it yourself
+di-compile-custom:
+  image: composer:2
+  script:
+    - composer install --no-interaction --no-progress
+    - !reference [.go-di-compile-install, script]
+    - go-di-compile --strict --prune
+
+# Option 2: plain shell, no template needed
+di-compile-curl:
+  image: composer:2
+  script:
+    - composer install --no-interaction --no-progress
+    - curl -fsSL https://raw.githubusercontent.com/yireo/go-di-compile/main/releases/install.sh | VERSION=latest INSTALL_DIR=/usr/local/bin sh
+    - go-di-compile --strict
