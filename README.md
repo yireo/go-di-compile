@@ -56,9 +56,20 @@ generated into a temporary folder first, so the checks also work on an empty `ge
 it. They add a few seconds. Even with `--strict`,
 keep running `bin/magento setup:di:compile` in CI or before deployment.
 
+## Install
+
+Download a ready-made binary for Linux or macOS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yireo/go-di-compile/main/releases/install.sh | sh
+```
+
+For CI, use `uses: yireo/go-di-compile@v1` on GitHub Actions or the included template on GitLab CI.
+See [releases/README.md](releases/README.md) for details.
+
 ## Build
 
-Requires Go 1.22+:
+To build from source, you need Go 1.22+:
 
 ```bash
 sudo add-apt-repository ppa:longsleep/golang-backports
