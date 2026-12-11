@@ -35,3 +35,24 @@ jobs:
           major="${TAG%%.*}"
           git tag -f "$major" "$TAG"
           git push -f origin "refs/tags/$major"
+
+  smoke-test:
+    needs: release
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: action
+        uses: ./
+        with:
+          version: ${{ github.ref_name }}
+          args: --version
+      - name: Check installed version
+        env:
+          WANT: ${{ github.ref_name }}
+          GOT: ${{ steps.action.outputs.version }}
+        run: test "$GOT" = "$WANT"
+      - name: Install script from the release ref
+        run: VERSION="${{ github.ref_name }}" INSTALL_DIR="$RUNNER_TEMP/bin2" sh releases/install.sh

@@ -1,0 +1,55 @@
+name: go-di-compile
+description: Install go-di-compile, a fast replacement for bin/magento setup:di:compile, and optionally run it
+author: Yireo
+branding:
+  icon: zap
+  color: orange
+
+inputs:
+  version:
+    description: 'Release tag to install, e.g. v1.2.0. Defaults to the ref of this action when it is a full version, otherwise "latest".'
+    required: false
+    default: ''
+  args:
+    description: 'Arguments for go-di-compile, e.g. "--strict --prune". When empty, the tool is only installed.'
+    required: false
+    default: ''
+  working-directory:
+    description: 'Directory to run go-di-compile in (usually the Magento root)'
+    required: false
+    default: '.'
+
+outputs:
+  version:
+    description: 'The installed go-di-compile version'
+    value: ${{ steps.install.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
+      run: |
+        version="$INPUT_VERSION"
+        if [ -z "$version" ]; then
+          if [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            version="$ACTION_REF"
+          else
+            version=latest
+          fi
+        fi
+        install_dir="$RUNNER_TEMP/go-di-compile/bin"
+        VERSION="$version" INSTALL_DIR="$install_dir" sh "$GITHUB_ACTION_PATH/releases/install.sh"
+        echo "$install_dir" >> "$GITHUB_PATH"
+        echo "version=$("$install_dir/go-di-compile" --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+    - if: ${{ inputs.args != '' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ARGS: ${{ inputs.args }}
+      run: |
+        # shellcheck disable=SC2086
+        go-di-compile $ARGS
