@@ -947,20 +947,16 @@ func (s *scanner) parseOneCtorParam() (*ConstructorParam, *LexError) {
 	s.skipNoise()
 	isPromoted := false
 
-	if isWordStart(s.peek()) {
+modifiers:
+	for isWordStart(s.peek()) {
 		saved := s.pos
-		word := s.readWord()
-		switch {
-		case string(word) == "public" || string(word) == "private" || string(word) == "protected":
+		switch strings.ToLower(string(s.readWord())) {
+		case "public", "private", "protected", "readonly", "final":
 			isPromoted = true
 			s.skipNoise()
-			if s.peekWordEq("readonly") {
-				s.readWord()
-			}
-		case asciiEqualFold(word, "readonly"):
-			// readonly without visibility (tracked but unused in Rust)
 		default:
 			s.pos = saved
+			break modifiers
 		}
 	}
 

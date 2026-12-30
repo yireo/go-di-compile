@@ -124,6 +124,24 @@ class Bar {
 	}
 }
 
+func TestConstructorPromotionModifierOrder(t *testing.T) {
+	for _, modifiers := range []string{
+		"private readonly",
+		"readonly private",
+		"readonly public",
+		"readonly protected",
+		"protected final readonly",
+		"readonly",
+		"final",
+	} {
+		info := mustExtract(t, "<?php\nnamespace Foo;\nclass Bar {\n    public function __construct("+modifiers+" Service $service) {}\n}")
+		params := info.Constructor.Params
+		if len(params) != 1 || params[0].Name != "service" || StrOr(params[0].TypeHint, "") != "Foo\\Service" || !params[0].IsPromoted {
+			t.Errorf("%s: params %+v", modifiers, params)
+		}
+	}
+}
+
 func TestPublicMethods(t *testing.T) {
 	info := mustExtract(t, `<?php
 namespace Foo;
