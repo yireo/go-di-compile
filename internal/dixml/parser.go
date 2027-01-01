@@ -331,7 +331,13 @@ func ctxToArgument(ctx *argContext) (Argument, bool) {
 		return Argument{}, false
 	}
 	so := ctx.sortOrder
-	switch ctx.xsiType {
+	xsiType := ctx.xsiType
+	// A later di.xml may omit xsi:type and only add items to an existing array,
+	// which Magento's DOM merger resolves to an array.
+	if xsiType == "" && len(ctx.items) > 0 {
+		xsiType = "array"
+	}
+	switch xsiType {
 	case "object":
 		return Argument{Kind: ArgObject, Name: name, Value: normalize(ctx.text), Shared: ctx.shared, SortOrder: so}, true
 	case "string":

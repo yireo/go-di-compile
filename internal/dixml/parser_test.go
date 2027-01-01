@@ -257,3 +257,25 @@ func TestParseInvalidXmlErrors(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestMergeArrayArgumentWithoutXsiType(t *testing.T) {
+	base, err := ParseDiXmlBytes([]byte(`<config><virtualType name="Grid" type="Base"><arguments>
+		<argument name="columns" xsi:type="array"><item name="a" xsi:type="string">a</item></argument>
+	</arguments></virtualType></config>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	extension, err := ParseDiXmlBytes([]byte(`<config><virtualType name="Grid" type="Base"><arguments>
+		<argument name="columns"><item name="b" xsi:type="string">b</item></argument>
+	</arguments></virtualType></config>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, order := range map[string][]*DiConfig{"base first": {base, extension}, "extension first": {extension, base}} {
+		arguments := MergeConfigs(order).TypeConfigs["Grid"].Arguments
+		if len(arguments) != 1 || arguments[0].Kind != ArgArray || len(arguments[0].Items) != 2 {
+			t.Fatalf("%s: expected one array argument with two items, got %+v", name, arguments)
+		}
+	}
+}
