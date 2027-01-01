@@ -249,8 +249,9 @@ func ResolveAllArgumentsForNamedTypes(
 			return namedResolved{}, false
 		}
 
-		// TKT-052: For types not found by the PHP scanner but present in di.xml <type>
-		// entries, PHP still emits NULL (empty args). Replicate that behaviour here.
+		// For unscanned preference keys PHP emits NULL (empty args). Other unscanned
+		// <type> entries, like library classes, get no entry, so that Magento resolves
+		// their constructor at runtime.
 		// Virtual types are not in class_map but have their own resolution path below.
 		_, isVT := diConfig.VirtualTypes[name]
 		if !inMap && !isVT {
@@ -258,7 +259,9 @@ func ResolveAllArgumentsForNamedTypes(
 			isGenerated := strings.HasSuffix(name, "Interceptor") ||
 				strings.HasSuffix(name, "Factory") ||
 				strings.HasSuffix(name, "Proxy")
-			if _, hasTC := diConfig.TypeConfigs[name]; !looksLikeInterface && !isGenerated && hasTC {
+			_, hasTC := diConfig.TypeConfigs[name]
+			_, isPreference := diConfig.Preferences[name]
+			if !looksLikeInterface && !isGenerated && hasTC && isPreference {
 				return namedResolved{typeName, []ResolvedArg{}}, true
 			}
 			return namedResolved{}, false

@@ -589,3 +589,25 @@ func TestBuildDependencyReverseIndexTracksObjectArgumentValues(t *testing.T) {
 		}
 	}
 }
+
+func TestNamedUnscannedTypeOnlyGetsEmptyArgumentsWhenPreferenceKey(t *testing.T) {
+	di := dixml.NewDiConfig()
+	di.TypeConfigs["Vendor\\Library\\Service"] = &dixml.TypeConfig{}
+	di.TypeConfigs["Vendor\\Library\\Preferred"] = &dixml.TypeConfig{}
+	di.InsertPreference("Vendor\\Library\\Preferred", "Vendor\\Library\\Implementation")
+
+	m := ResolveAllArgumentsForNamedTypes(
+		[]string{"Vendor\\Library\\Service", "Vendor\\Library\\Preferred"},
+		map[string]*phpextract.ClassInfo{},
+		map[string]struct{}{},
+		di,
+		map[string]string{},
+	)
+
+	if _, ok := m["Vendor\\Library\\Service"]; ok {
+		t.Fatal("unscanned <type> entry must be left to runtime resolution")
+	}
+	if args, ok := m["Vendor\\Library\\Preferred"]; !ok || len(args) != 0 {
+		t.Fatalf("unscanned preference key must get empty arguments, got %+v (%v)", args, ok)
+	}
+}
